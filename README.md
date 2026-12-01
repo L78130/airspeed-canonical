@@ -1,5 +1,14 @@
 # AIRSPEED: An Open Source Data Production Platform for Embodied Artificial Intelligence
 
+> **This repository** is our working copy of the original
+> [AIRSPEED](https://github.com/airs-cuhk/airspeed) platform, extended for the
+> **ROHand (ROH-LiteS001) dexterous hand + π0.5 VLA** implementation:
+> teleoperated data collection with dual OpenArm arms and ROHand dex hands, and
+> the policy interface for fine-tuned π0.5 VLA models
+> (`src/policy_interface/pi05-openarm-rohand/`). See the ROH hand session notes
+> under [Launch](#roh-dexterous-hands-hand-sessions) and
+> `docs/roh-hand-canonical-integration-plan.md`.
+
  <div align="center">
 
   [![ACM](https://img.shields.io/badge/ACM-paper-green?logo=acm)](https://doi.org/10.1145/3806827)
