@@ -8,6 +8,11 @@
 > (`src/policy_interface/pi05-openarm-rohand/`). See the ROH hand session notes
 > under [Launch](#roh-dexterous-hands-hand-sessions) and
 > `docs/roh-hand-canonical-integration-plan.md`.
+>
+> **Note**: Reproducing the VLA training/inference results additionally
+> requires the [OpenPI](https://github.com/Physical-Intelligence/openpi) repo
+> (π0.5 fine-tuning base, with our `openarm_rohand` train configs and eval
+> scripts), which is kept as a separate checkout alongside this one.
 
  <div align="center">
 
