@@ -21,7 +21,7 @@ def _make_jpeg(width: int, height: int) -> bytes:
 
 
 def _make_episode(h5_path: Path, *,
-                  columns: dict[str, list[str]],
+                  columns: dict[str, list[str]] | None = None,
                   sample_rates: dict[str, float],
                   task_prompt: str = "Pick up the cube",
                   task_completed: bool = True,
@@ -30,6 +30,12 @@ def _make_episode(h5_path: Path, *,
                   omit_columns: bool = False,
                   omit_task_prompt: bool = False,
                   ) -> None:
+    if columns is None:
+        columns = {
+            "vr_head_pose": ["head_qw", "head_qx"],
+            "arm_left_joint_state": ["L_joint_state_1", "L_joint_state_2"],
+            "ik_left_joint_commands": ["L_joint_cmd_1", "L_joint_cmd_2"],
+        }
     with h5py.File(h5_path, "w") as f:
         for name, cols in columns.items():
             grp = f.create_group(name)
@@ -72,45 +78,46 @@ def test_converter_uses_semantic_columns(tmp_path):
     _make_episode(h5, columns={
         "vr_head_pose": ["head_qw", "head_qx", "head_qy", "head_qz", "head_px", "head_py", "head_pz"],
         "arm_left_joint_state": ["L_joint_state_1", "L_gripper_state"],
+        "hand_right_joint_state": ["R_hand_thumb", "R_hand_index"],
+        "ik_left_joint_commands": ["L_joint_cmd_1", "L_joint_cmd_2"],
+        "hand_right_joint_commands": ["R_hand_cmd_thumb", "R_hand_cmd_index"],
     }, sample_rates={"vr_head_pose": 60.0, "arm_left_joint_state": 20.0})
     out = tmp_path / "out"
     convert_to_lerobot(h5, out, fps=60)
     with open(out / "meta" / "info.json") as f:
         info = json.load(f)
     assert info["total_episodes"] == 1
-    # feature names should include the authored names
-    names = info["features"]["observation.state"]["names"]
-    assert "L_joint_state_1" in names
-    assert "head_qw" in names
+    # state = joint states; action = joint commands; vr streams excluded
+    state_names = info["features"]["observation.state"]["names"]
+    action_names = info["features"]["action"]["names"]
+    assert state_names == ["L_joint_state_1", "L_gripper_state", "R_hand_thumb", "R_hand_index"]
+    assert action_names == ["L_joint_cmd_1", "L_joint_cmd_2", "R_hand_cmd_thumb", "R_hand_cmd_index"]
 
 
 def test_converter_errors_on_missing_columns(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  omit_columns=True)
+    _make_episode(h5, sample_rates={}, omit_columns=True)
     with pytest.raises(ValueError, match="missing 'columns' attr"):
         convert_to_lerobot(h5, tmp_path / "out", fps=60)
 
 
 def test_converter_errors_on_legacy_dim_n(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  add_legacy_dim_n=True)
+    _make_episode(h5, sample_rates={}, add_legacy_dim_n=True)
     with pytest.raises(ValueError, match="legacy dim_N"):
         convert_to_lerobot(h5, tmp_path / "out", fps=60)
 
 
 def test_converter_errors_on_missing_task_prompt(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  omit_task_prompt=True)
+    _make_episode(h5, sample_rates={}, omit_task_prompt=True)
     with pytest.raises(ValueError, match="missing root attr 'task_prompt'"):
         convert_to_lerobot(h5, tmp_path / "out", fps=60)
 
 
 def test_converter_warns_on_rate_deviation(tmp_path, capsys):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 30.0})
+    _make_episode(h5, sample_rates={"arm_left_joint_state": 30.0})
     convert_to_lerobot(h5, tmp_path / "out", fps=60)
     captured = capsys.readouterr()
     assert "deviates" in captured.err
@@ -118,8 +125,7 @@ def test_converter_warns_on_rate_deviation(tmp_path, capsys):
 
 def test_converter_keeps_failure_demo_by_default(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  task_completed=False)
+    _make_episode(h5, sample_rates={}, task_completed=False)
     out = tmp_path / "out"
     convert_to_lerobot(h5, out, fps=60)
     with open(out / "meta" / "info.json") as f:
@@ -129,8 +135,7 @@ def test_converter_keeps_failure_demo_by_default(tmp_path):
 
 def test_converter_excludes_failure_demos_when_requested(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  task_completed=False)
+    _make_episode(h5, sample_rates={}, task_completed=False)
     with pytest.raises(ValueError, match="task_completed=False"):
         convert_to_lerobot(h5, tmp_path / "out", fps=60,
                            exclude_failure_demos=True)
@@ -138,7 +143,6 @@ def test_converter_excludes_failure_demos_when_requested(tmp_path):
 
 def test_converter_rejects_recording_invalid(tmp_path):
     h5 = tmp_path / "ep.h5"
-    _make_episode(h5, columns={"vr_head_pose": ["a", "b"]}, sample_rates={"vr_head_pose": 60.0},
-                  recording_valid=False)
+    _make_episode(h5, sample_rates={}, recording_valid=False)
     with pytest.raises(ValueError, match="recording_valid=False"):
         convert_to_lerobot(h5, tmp_path / "out", fps=60)

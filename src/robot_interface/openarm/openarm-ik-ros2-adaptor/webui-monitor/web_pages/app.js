@@ -63,93 +63,112 @@ const state = {
 };
 
 // ── THREE.js Scene Setup ────────────────────────────────────────────────
-const renderer = new THREE.WebGLRenderer({
-  antialias: true,
-  canvas: dom.canvas,
-});
-renderer.setPixelRatio(window.devicePixelRatio);
+// WebGL2 is required (three r163+). Firefox blocklists more GPUs than Chrome,
+// so context creation can fail — degrade gracefully instead of killing the
+// whole module (WS, charts, telemetry must keep working).
+let renderer = null;
+let scene = null;
+let camera = null;
+let controls = null;
+let webglError = null;
 
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xf1eddc);
-scene.fog = new THREE.Fog(0xf1eddc, 2.8, 8.5);
+function initScene() {
+  try {
+    renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      canvas: dom.canvas,
+    });
+  } catch (err) {
+    webglError = err;
+    renderer = null;
+    return false;
+  }
+  renderer.setPixelRatio(window.devicePixelRatio);
 
-const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
-camera.position.set(2.6, -2.4, 1.9);
-camera.up.set(0, 0, 1);
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xf1eddc);
+  scene.fog = new THREE.Fog(0xf1eddc, 2.8, 8.5);
 
-const controls = new OrbitControls(camera, dom.canvas);
-controls.target.set(0.0, 0.0, 0.85);
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.minDistance = 1.2;
-controls.maxDistance = 8.0;
-controls.update();
+  camera = new THREE.PerspectiveCamera(45, 1, 0.05, 100);
+  camera.position.set(2.6, -2.4, 1.9);
+  camera.up.set(0, 0, 1);
 
-// Lights
-const fillLight = new THREE.DirectionalLight(0xfff8dd, 3.1);
-fillLight.position.set(2.0, -2.2, 3.0);
-scene.add(fillLight);
+  controls = new OrbitControls(camera, dom.canvas);
+  controls.target.set(0.0, 0.0, 0.85);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.minDistance = 1.2;
+  controls.maxDistance = 8.0;
+  controls.update();
 
-const rimLight = new THREE.DirectionalLight(0x9dbef9, 1.6);
-rimLight.position.set(-2.2, 2.0, 1.8);
-scene.add(rimLight);
+  // Lights
+  const fillLight = new THREE.DirectionalLight(0xfff8dd, 3.1);
+  fillLight.position.set(2.0, -2.2, 3.0);
+  scene.add(fillLight);
 
-const ambientLight = new THREE.AmbientLight(0x99a4b5, 1.7);
-scene.add(ambientLight);
+  const rimLight = new THREE.DirectionalLight(0x9dbef9, 1.6);
+  rimLight.position.set(-2.2, 2.0, 1.8);
+  scene.add(rimLight);
 
-// Floor grid (XY plane, Z-up)
-const grid = new THREE.GridHelper(3.0, 12, 0x6b7280, 0x9aa3af);
-grid.rotation.x = Math.PI / 2;
-grid.position.z = -0.001;
-scene.add(grid);
+  const ambientLight = new THREE.AmbientLight(0x99a4b5, 1.7);
+  scene.add(ambientLight);
 
-// World axes
-const worldAxes = new THREE.AxesHelper(0.45);
-worldAxes.renderOrder = 100;
-worldAxes.material.depthTest = false;
-worldAxes.material.depthWrite = false;
-scene.add(worldAxes);
+  // Floor grid (XY plane, Z-up)
+  const grid = new THREE.GridHelper(3.0, 12, 0x6b7280, 0x9aa3af);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.z = -0.001;
+  scene.add(grid);
 
-// VR controller markers (teal=left, brick=right, blue=head)
-const vrLeftHandle = createTargetHandleMarker('left', 0x008d7c, 0x004d42);
-const vrRightHandle = createTargetHandleMarker('right', 0xc44d24, 0x7a2f12);
-const vrHeadMarker = createVRHeadMarker(0x60a5fa);
-vrLeftHandle.visible = false;
-vrRightHandle.visible = false;
-scene.add(vrLeftHandle);
-scene.add(vrRightHandle);
-scene.add(vrHeadMarker);
-state.vrMarkers = { left: vrLeftHandle, right: vrRightHandle, head: vrHeadMarker };
+  // World axes
+  const worldAxes = new THREE.AxesHelper(0.45);
+  worldAxes.renderOrder = 100;
+  worldAxes.material.depthTest = false;
+  worldAxes.material.depthWrite = false;
+  scene.add(worldAxes);
 
-// IK target command markers (wireframe octahedron showing where solver was told to reach)
-const ikLeftTarget = createDebugPoseMarker('desired', 0x008d7c);
-const ikRightTarget = createDebugPoseMarker('desired', 0xc44d24);
-ikLeftTarget.visible = false;
-ikRightTarget.visible = false;
-scene.add(ikLeftTarget);
-scene.add(ikRightTarget);
-state.ikTargets = { left: ikLeftTarget, right: ikRightTarget };
+  // VR controller markers (teal=left, brick=right, blue=head)
+  const vrLeftHandle = createTargetHandleMarker('left', 0x008d7c, 0x004d42);
+  const vrRightHandle = createTargetHandleMarker('right', 0xc44d24, 0x7a2f12);
+  const vrHeadMarker = createVRHeadMarker(0x60a5fa);
+  vrLeftHandle.visible = false;
+  vrRightHandle.visible = false;
+  scene.add(vrLeftHandle);
+  scene.add(vrRightHandle);
+  scene.add(vrHeadMarker);
+  state.vrMarkers = { left: vrLeftHandle, right: vrRightHandle, head: vrHeadMarker };
 
-// VR pinned origin axis (shows coordinate system after B-button calibration)
-const vrOriginGroup = new THREE.Group();
-const vrOriginSphere = new THREE.Mesh(
-  new THREE.SphereGeometry(0.025, 12, 12),
-  new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.9 }),
-);
-const vrOriginAxes = new THREE.AxesHelper(0.35);
-vrOriginAxes.material.depthTest = false;
-vrOriginAxes.material.depthWrite = false;
-vrOriginAxes.renderOrder = 120;
-vrOriginGroup.add(vrOriginSphere);
-vrOriginGroup.add(vrOriginAxes);
-vrOriginGroup.visible = false;
-scene.add(vrOriginGroup);
-state.vrOriginMarker = vrOriginGroup;
+  // IK target command markers (wireframe octahedron showing where solver was told to reach)
+  const ikLeftTarget = createDebugPoseMarker('desired', 0x008d7c);
+  const ikRightTarget = createDebugPoseMarker('desired', 0xc44d24);
+  ikLeftTarget.visible = false;
+  ikRightTarget.visible = false;
+  scene.add(ikLeftTarget);
+  scene.add(ikRightTarget);
+  state.ikTargets = { left: ikLeftTarget, right: ikRightTarget };
+
+  // VR pinned origin axis (shows coordinate system after B-button calibration)
+  const vrOriginGroup = new THREE.Group();
+  const vrOriginSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(0.025, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.9 }),
+  );
+  const vrOriginAxes = new THREE.AxesHelper(0.35);
+  vrOriginAxes.material.depthTest = false;
+  vrOriginAxes.material.depthWrite = false;
+  vrOriginAxes.renderOrder = 120;
+  vrOriginGroup.add(vrOriginSphere);
+  vrOriginGroup.add(vrOriginAxes);
+  vrOriginGroup.visible = false;
+  scene.add(vrOriginGroup);
+  state.vrOriginMarker = vrOriginGroup;
+
+  return true;
+}
 
 // ── Resize Handler ──────────────────────────────────────────────────────
 function resize() {
   const parent = dom.canvas.parentElement;
-  if (!parent) return;
+  if (!parent || !renderer || !camera) return;
   const w = parent.clientWidth;
   const h = parent.clientHeight;
   renderer.setSize(w, h);
@@ -175,7 +194,7 @@ async function loadRobot() {
   // Attach joint axis helpers
   attachUrdfJointAxes(state.robot);
 
-  scene.add(state.robot);
+  if (scene) scene.add(state.robot);
   resize();
 }
 
@@ -215,7 +234,7 @@ function updateSnapshot(snapshot) {
     if (leftArm?.failure_reason) reasons.push(`Left: ${leftArm.failure_reason}`);
     if (rightArm?.failure_reason) reasons.push(`Right: ${rightArm.failure_reason}`);
     dom.errorBannerText.textContent = reasons.join(' | ');
-  } else {
+  } else if (!webglError) {
     dom.errorBanner.hidden = true;
   }
 
@@ -719,6 +738,7 @@ document.getElementById('export-csv')?.addEventListener('click', () => {
 // ── Animation Loop ──────────────────────────────────────────────────────
 function animate() {
   requestAnimationFrame(animate);
+  if (!renderer || !scene || !camera || !controls) return;
   controls.update();
   renderer.render(scene, camera);
 }
@@ -727,6 +747,22 @@ function animate() {
 async function init() {
   dom.loadingOverlay.hidden = false;
   dom.loadingText.textContent = 'Loading robot model...';
+
+  const sceneOk = initScene();
+  if (!sceneOk) {
+    // 3D viewport is unavailable (e.g. WebGL2 blocklisted) — keep the rest
+    // of the UI (WebSocket, charts, telemetry) functional and tell the user.
+    dom.loadingOverlay.hidden = true;
+    dom.errorBanner.hidden = false;
+    dom.errorBannerText.textContent =
+      `3D viewport unavailable (WebGL): ${webglError?.message ?? 'unknown error'}. Telemetry and logs still work.`;
+    console.error('WebGL init failed:', webglError);
+  }
+
+  resize();
+  if (typeof ResizeObserver !== 'undefined' && dom.canvas.parentElement) {
+    new ResizeObserver(resize).observe(dom.canvas.parentElement);
+  }
 
   try {
     await loadRobot();
@@ -739,7 +775,7 @@ async function init() {
   }
 
   connectWebSocket();
-  animate();
+  if (sceneOk) animate();
 }
 
 init();

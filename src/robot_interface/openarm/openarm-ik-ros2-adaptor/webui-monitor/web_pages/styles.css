@@ -162,19 +162,22 @@ h1 {
   padding: 18px;
   display: flex;
   flex-direction: column;
-  min-height: 78vh;
+  height: calc(100vh - 48px);
+  min-height: 560px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 24px;
   box-shadow: var(--shadow);
   backdrop-filter: blur(18px);
-  position: relative;
+  position: sticky;
+  top: 24px;
+  align-self: start;
 }
 
 .canvas-wrapper {
   position: relative;
   flex: 1;
-  min-height: 560px;
+  min-height: 0;
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid rgba(23, 32, 43, 0.08);
@@ -243,6 +246,7 @@ h1 {
 /* ─── Panel Card ─── */
 .panel {
   padding: 16px;
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 24px;
@@ -352,13 +356,14 @@ h1 {
 /* ─── Audit Log Table ─── */
 .log-table-wrap {
   max-height: 280px;
-  overflow-y: auto;
+  overflow: auto;
   border-radius: 14px;
   border: 1px solid rgba(23, 32, 43, 0.08);
 }
 
 .log-table {
   width: 100%;
+  min-width: 480px;
   border-collapse: collapse;
   font-family: var(--font-mono);
   font-size: 0.76rem;
@@ -575,8 +580,18 @@ h1 {
     display: grid;
   }
 
+  .hero > div { min-width: 0; }
+
   .hero-meta {
     min-width: 0;
+  }
+
+  /* Single-column layout: a sticky full-height viewer would swallow scrolling */
+  .viewer-panel {
+    position: static;
+    align-self: stretch;
+    height: auto;
+    min-height: 60vh;
   }
 }
 
@@ -588,7 +603,7 @@ h1 {
     grid-template-columns: 1fr;
   }
 
-  .viewer-panel { min-height: auto; }
+  .viewer-panel { min-height: 420px; }
 
-  .canvas-wrapper { min-height: 420px; }
+  .canvas-wrapper { min-height: 320px; }
 }

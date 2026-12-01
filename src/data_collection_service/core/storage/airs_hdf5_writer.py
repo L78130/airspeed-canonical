@@ -63,7 +63,9 @@ class AirsHdf5Writer:
         """Set active task. Episodes are written to {output_dir}/{task_name}/.
 
         task_meta carries the fields written as root attrs at close_episode:
-        task_prompt, task_id, task_structure, deformable_objects.
+        task_prompt, task_id, task_structure, deformable_objects,
+        description (written as task_description; plain `description` is the
+        session-level attr).
         """
         self._task_name = task_name
         self._task_meta = task_meta
@@ -116,6 +118,7 @@ class AirsHdf5Writer:
             self._file.attrs["task_prompt"] = str(self._task_meta.get("task_prompt", ""))
             self._file.attrs["task_id"] = str(self._task_meta.get("task_id", ""))
             self._file.attrs["task_structure"] = str(self._task_meta.get("task_structure", ""))
+            self._file.attrs["task_description"] = str(self._task_meta.get("description", ""))
             self._file.attrs["deformable_objects"] = bool(
                 self._task_meta.get("deformable_objects", False)
             )

@@ -162,6 +162,7 @@ class ManualOperatorUI:
             tasks.append({
                 "name": d.name,
                 "prompt": meta.get("task_prompt", ""),
+                "description": meta.get("description", ""),
                 "current": current,
                 "target": meta.get("target_episodes", 0),
             })
@@ -186,12 +187,15 @@ class ManualOperatorUI:
     _TASK_STRUCTURES = ("atomic_single", "composite_multistage", "long_horizon")
 
     def _create_task(self, prompt: str, target: int, task_structure: str,
-                     deformable_objects: bool) -> dict:
+                     deformable_objects: bool, description: str = "") -> dict:
         prompt = prompt.strip()
         if not self._PROMPT_RE.fullmatch(prompt):
             raise ValueError(
                 "invalid task prompt: letters, digits and spaces only, max 200 chars"
             )
+        description = description.strip()
+        if len(description) > 1000:
+            raise ValueError("invalid description: max 1000 chars")
         if task_structure not in self._TASK_STRUCTURES:
             raise ValueError(
                 f"invalid task_structure {task_structure!r}; "
@@ -209,6 +213,7 @@ class ManualOperatorUI:
         meta = {
             "task_name": name,
             "task_prompt": prompt,
+            "description": description,
             "task_id": uuid.uuid4().hex[:12],
             "task_structure": task_structure,
             "deformable_objects": bool(deformable_objects),
@@ -271,6 +276,7 @@ class ManualOperatorUI:
                             int(body.get("target", 0)),
                             str(body.get("task_structure", "")),
                             bool(body.get("deformable_objects", False)),
+                            str(body.get("description", "")),
                         )
                     elif action == "task/select":
                         result = ui._select_task(str(body.get("name", "")))
@@ -488,6 +494,7 @@ tr:hover{background:#1c2128}
 <div class="card-title">Task</div>
 <div class="task-row">
   <input class="task-input" id="task-prompt" placeholder="task prompt (letters/digits/spaces)" autocomplete="off" style="width:320px" maxlength="200">
+  <input class="task-input" id="task-desc" placeholder="description (optional, not used as prompt)" autocomplete="off" style="width:340px" maxlength="1000">
   <select class="task-input" id="task-structure" title="task structure" style="width:170px">
     <option value="atomic_single">atomic single</option>
     <option value="composite_multistage">composite multistage</option>
@@ -612,7 +619,9 @@ function render(d){
   if(hasTask){
     let cur=d.task_current||0;
     let tgt=d.task_target||0;
-    ti.innerHTML='Active: <span class="task-info-name">'+_activeTask+'</span> &middot; <span class="task-info-count">'+cur+' / '+tgt+'</span>';
+    let t=_tasks.find(function(x){return x.name===_activeTask;});
+    let desc=(t&&t.description)?' &middot; <span class="task-info-desc">'+esc(t.description)+'</span>':'';
+    ti.innerHTML='Active: <span class="task-info-name">'+_activeTask+'</span> &middot; <span class="task-info-count">'+cur+' / '+tgt+'</span>'+desc;
     ti.className='task-info';
   }else if(!_recording && !pending){
     ti.textContent='No task selected. Create or select one to start recording.';
@@ -622,6 +631,7 @@ function render(d){
   // Disable dropdown + create while recording
   document.getElementById('task-select').disabled=_recording;
   document.getElementById('task-prompt').disabled=_recording;
+  document.getElementById('task-desc').disabled=_recording;
   document.getElementById('task-structure').disabled=_recording;
   document.getElementById('task-deformable').disabled=_recording;
   document.getElementById('task-target').disabled=_recording;
@@ -652,6 +662,8 @@ es.onmessage=function(e){render(JSON.parse(e.data))};
 
 var _taskListCache='';
 
+function esc(s){return String(s).replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+
 async function refreshTasks(){
   if(_recording) return;
   try{
@@ -675,6 +687,7 @@ async function refreshTasks(){
 
 async function createTask(){
   let prompt=document.getElementById('task-prompt').value.trim();
+  let desc=document.getElementById('task-desc').value.trim();
   let target=parseInt(document.getElementById('task-target').value)||10;
   let structure=document.getElementById('task-structure').value;
   let deformable=document.getElementById('task-deformable').value==='true';
@@ -683,11 +696,12 @@ async function createTask(){
   if(!/^[A-Za-z0-9 ]+$/.test(prompt)){toastMsg('task/create','Prompt: letters, digits and spaces only',false);return;}
   try{
     let r=await fetch('/task/create',{method:'POST',body:JSON.stringify({
-      prompt:prompt,target:target,task_structure:structure,deformable_objects:deformable})});
+      prompt:prompt,target:target,task_structure:structure,deformable_objects:deformable,description:desc})});
     let d=await r.json();
     if(d.ok){
       _activeTask=d.task_name;
       document.getElementById('task-prompt').value='';
+      document.getElementById('task-desc').value='';
       document.getElementById('task-select').value=d.task_name;
       toastMsg('task/create','Created: '+d.task_name,true);
     }else{

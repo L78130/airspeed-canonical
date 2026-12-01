@@ -7,7 +7,7 @@
 # (single-owner rule — never run alongside the old 115 stack).
 
 roh_hands:
-  - enabled: true
+  - enabled: false   # no hand on can2 during single-hand testing
     side: left
     can_channel: can2
     can_bitrate: 1000000
@@ -59,7 +59,7 @@ roh_hands:
 
   - enabled: true
     side: right
-    can_channel: can3
+    can_channel: can2
     can_bitrate: 1000000
     hand_id: 0x02
     master_id: 0x01

@@ -4,7 +4,7 @@
 
 cameras:
   right_wrist:
-    serial: "auto"          # "auto" to discover by index, or a specific serial number
+    serial: "260522279839"  # D405; "auto" to discover by index, or a specific serial number
     topic: "/camera/right_wrist"
     frame_id: "camera_right_wrist_optical_frame"
     streams:
@@ -24,7 +24,7 @@ cameras:
       #   enabled: false
 
   head:
-    serial: "auto"
+    serial: "327122072608"  # D435
     topic: "/camera/head"
     frame_id: "camera_head_optical_frame"
     streams:
@@ -37,7 +37,7 @@ cameras:
         jpeg_quality: 90
 
   left_wrist:
-    serial: "auto"
+    serial: "261022278028"  # D405
     topic: "/camera/left_wrist"
     frame_id: "camera_left_wrist_optical_frame"
     streams:
