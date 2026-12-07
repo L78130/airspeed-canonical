@@ -12,7 +12,8 @@ cached text does not extend it, so the server still re-decodes every
 
 `refresh_interval = 0` disables the cache — every replan decodes (old behavior).
 A server whose policy has no subtask stage simply never returns a subtask, so
-the cache stays empty and the node behaves exactly as before.
+the cache stays empty; `will_decode` remains true so the control loop uses the
+larger fresh-decode refill margin.
 
 No ROS imports here: policy_node.py owns the ROS side, test_subtask_cache.py
 drives this module with a fake policy.
@@ -45,6 +46,10 @@ class SubtaskCache:
         if not self.enabled or self._text is None:
             return None
         return now - self._stamp
+
+    def will_decode(self, now: float) -> bool:
+        """Return whether a call starting now would need to decode a subtask."""
+        return not self.enabled or self._text is None or (now - self._stamp) >= self.refresh_interval
 
     def attach(self, obs: dict, now: float) -> str | None:
         """Add obs["subtask"] if a cached subtask is younger than the interval.

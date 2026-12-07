@@ -38,12 +38,22 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                        repo_id: str = "airspeed_episode",
                        vcodec: str = "h264",
                        *, exclude_failure_demos: bool = False,
+                       task_prompt_override: str | None = None,
+                       subtask_segments: list | None = None,
+                       start_point: int | None = None,
                        dataset=None):
     """Append one AIRS HDF5 episode to a LeRobot dataset.
 
     Pass the returned dataset object back in to append further episodes.
     Uses the v3 API (lerobot >= 0.4) when available, else the openpi-pinned
-    v2.1 API (`lerobot.common.datasets`)."""
+    v2.1 API (`lerobot.common.datasets`).
+
+    subtask_segments: optional list of [start, end_exclusive, text] covering
+    [0, n_frames); when given, a per-frame string column "subtask" is written.
+    start_point: optional int label for the episode (e.g. which start position
+    the object was at); when given, a per-frame int64 column "start_point" is
+    written. Off by default, so existing callers are unaffected.
+    """
     try:
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
         _v3 = True
@@ -186,6 +196,39 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                 "names": action_names,
             },
         }
+        # Optional per-frame subtask labels: [[start, end_exclusive, text], ...]
+        # covering [0, n_frames) contiguously.
+        if subtask_segments is not None:
+            pos = 0
+            for seg in subtask_segments:
+                start, end, text = seg
+                if start != pos or not (0 <= start < end <= n_frames) or not text:
+                    raise ValueError(
+                        f"{h5_path}: bad subtask segment {seg}; segments must be "
+                        f"contiguous and cover [0, {n_frames})"
+                    )
+                pos = end
+            if pos != n_frames:
+                raise ValueError(
+                    f"{h5_path}: subtask segments end at {pos}, episode has {n_frames} frames"
+                )
+            import bisect
+            _seg_starts = [s[0] for s in subtask_segments]
+            _seg_texts = [s[2] for s in subtask_segments]
+            features["subtask"] = {"dtype": "string", "shape": (1,), "names": None}
+        elif dataset is not None and "subtask" in dataset.features:
+            raise ValueError(
+                f"{h5_path}: dataset already has a 'subtask' column; "
+                "all episodes must provide subtask_segments"
+            )
+        # Optional per-frame int label (e.g. start position 1-4).
+        if start_point is not None:
+            features["start_point"] = {"dtype": "int64", "shape": (1,), "names": None}
+        elif dataset is not None and "start_point" in dataset.features:
+            raise ValueError(
+                f"{h5_path}: dataset already has a 'start_point' column; "
+                "all episodes must provide start_point"
+            )
         for cam in image_streams:
             h, w = image_dims[cam]
             features[f"observation.images.{cam}"] = {
@@ -204,7 +247,7 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                        else LeRobotDataset.create(image_writer_processes=4, image_writer_threads=4,
                                                   **create_kwargs))
 
-        task_prompt = str(f.attrs.get("task_prompt", ""))
+        task_prompt = task_prompt_override or str(f.attrs.get("task_prompt", ""))
 
         def _sample(streams: list[str], query_ts: int) -> np.ndarray:
             parts = []
@@ -221,6 +264,10 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
             frame["observation.state"] = _sample(state_streams, query_ts)
             frame["action"] = _sample(action_streams, query_ts)
             frame["task"] = task_prompt
+            if subtask_segments is not None:
+                frame["subtask"] = _seg_texts[bisect.bisect_right(_seg_starts, i) - 1]
+            if start_point is not None:
+                frame["start_point"] = np.array([int(start_point)], dtype=np.int64)
 
             # Decode images
             for cam in image_streams:
@@ -314,6 +361,14 @@ def main() -> None:
                         help="Video codec: h264, libsvtav1, hevc")
     parser.add_argument("--exclude-failure-demos", action="store_true",
                         help="Skip episodes where task_completed=False")
+    parser.add_argument("--task-prompt", default=None,
+                        help="Override the per-episode task_prompt attr for all converted episodes")
+    parser.add_argument("--subtask-segments", default=None,
+                        help="Path to JSON mapping h5 file stem -> [[start, end_exclusive, text], ...] "
+                             "covering [0, n_frames); adds a per-frame string column 'subtask'")
+    parser.add_argument("--start-point-json", default=None,
+                        help="Path to JSON mapping h5 file stem -> int; adds a per-frame int64 column "
+                             "'start_point'")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
@@ -327,14 +382,37 @@ def main() -> None:
         sys.exit(0 if report["valid"] else 1)
 
     dataset = None
+    segments_by_stem = None
+    if args.subtask_segments:
+        with open(args.subtask_segments) as f:
+            segments_by_stem = json.load(f)
+    start_points_by_stem = None
+    if args.start_point_json:
+        with open(args.start_point_json) as f:
+            start_points_by_stem = json.load(f)
     for h5 in h5s:
         if ".trash" in h5.parts:
             print(f"Skipping .trash episode: {h5}")
             continue
+        segs = None
+        if segments_by_stem is not None:
+            if h5.stem not in segments_by_stem:
+                print(f"ERROR: --subtask-segments has no entry for {h5.stem}", file=sys.stderr)
+                sys.exit(1)
+            segs = segments_by_stem[h5.stem]
+        start_point = None
+        if start_points_by_stem is not None:
+            if h5.stem not in start_points_by_stem:
+                print(f"ERROR: --start-point-json has no entry for {h5.stem}", file=sys.stderr)
+                sys.exit(1)
+            start_point = int(start_points_by_stem[h5.stem])
         dataset = convert_to_lerobot(h5, out, fps=args.fps,
                                      robot_type=args.robot_type, vcodec=args.vcodec,
                                      repo_id=args.repo_id,
                                      exclude_failure_demos=args.exclude_failure_demos,
+                                     task_prompt_override=args.task_prompt,
+                                     subtask_segments=segs,
+                                     start_point=start_point,
                                      dataset=dataset)
     if dataset is None:
         print("No episodes converted.")

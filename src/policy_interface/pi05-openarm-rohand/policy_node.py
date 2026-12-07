@@ -436,7 +436,14 @@ class PolicyNode(Node):
             self.get_logger().error(f"obs/chunk dump failed: {exc}")
 
     def _refill_due(self, remaining_actions: int) -> bool:
-        return remaining_actions <= self.args.infer_margin
+        margin = (
+            self.args.infer_margin_fresh
+            if self._subtask_cache.will_decode(time.monotonic())
+            else self.args.infer_margin
+        )
+        if self._chunk is not None:
+            margin = min(margin, len(self._chunk) - 1)
+        return remaining_actions <= margin
 
     def _infer_policy(self, obs: dict, remaining_actions: int):
         return infer_with_subtask(self._policy, obs, self._subtask_cache)
@@ -655,6 +662,8 @@ def main(node_class=PolicyNode, *, configure_parser=None) -> None:
                         help="chunk execution rate; training data was recorded at 60 fps")
     parser.add_argument("--infer-margin", type=int, default=25,
                         help="refill the action chunk when this many steps remain")
+    parser.add_argument("--infer-margin-fresh", type=int, default=30,
+                        help="refill earlier when the next call must decode a fresh subtask")
     parser.add_argument("--stale-timeout", type=float, default=0.5,
                         help="halt command streaming if any observation is older than this (s)")
     parser.add_argument("--dry-run", action="store_true",

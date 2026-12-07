@@ -127,6 +127,40 @@ def test_old_server_without_subtask_stays_inert():
     assert all("subtask" not in obs for obs in policy.obs)
 
 
+def test_will_decode_empty_cache():
+    clock = FakeClock()
+    cache = SubtaskCache(1.0)
+    assert cache.will_decode(clock()) is True
+    assert cache.will_decode(1e6) is True
+
+
+def test_will_decode_false_right_after_fresh_decode():
+    clock = FakeClock()
+    cache = SubtaskCache(1.0)
+    infer_with_subtask(FakePolicy({}), {"prompt": "p"}, cache, clock)
+    assert cache.will_decode(0.0) is False
+    assert cache.will_decode(0.99) is False
+
+
+def test_will_decode_true_after_interval_passed():
+    clock = FakeClock()
+    cache = SubtaskCache(1.0)
+    policy = FakePolicy({})
+    infer_with_subtask(policy, {"prompt": "p"}, cache, clock)
+    infer_with_subtask(policy, {"prompt": "p"}, cache, clock)
+    assert cache.will_decode(1.0) is True
+
+
+def test_will_decode_interval_zero_always_true():
+    clock = FakeClock()
+    cache = SubtaskCache(0.0)
+    policy = FakePolicy({})
+    assert cache.will_decode(0.0) is True
+    infer_with_subtask(policy, {"prompt": "p"}, cache, clock)
+    assert cache.will_decode(0.0) is True
+    assert cache.will_decode(5.0) is True
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
