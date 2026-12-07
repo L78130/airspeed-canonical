@@ -173,7 +173,8 @@
     </inertial>
   </link>
   <joint name="openarm_left_joint5" type="revolute">
-    <origin rpy="0 0 0" xyz="0.0 -0.0315 0.0955" />
+    <!-- Hardware twist: physical left wrist is assembled 90 deg counter-clockwise about the joint5 axis vs upstream URDF (opposite of right, verified on hardware 2026-10-29). z-rotation leaves the joint axis unchanged. -->
+    <origin rpy="0 0 -1.570796" xyz="0.0 -0.0315 0.0955" />
     <parent link="openarm_left_link4" />
     <child link="openarm_left_link5" />
     <axis xyz="0 0 1" />
@@ -379,7 +380,8 @@
     </inertial>
   </link>
   <joint name="openarm_right_joint5" type="revolute">
-    <origin rpy="0 0 0" xyz="0.0 -0.0315 0.0955" />
+    <!-- Hardware twist: physical right wrist is assembled 90 deg clockwise about the joint5 axis vs upstream URDF. z-rotation leaves the joint axis unchanged. Flip sign if mirrored. -->
+    <origin rpy="0 0 1.570796" xyz="0.0 -0.0315 0.0955" />
     <parent link="openarm_right_link4" />
     <child link="openarm_right_link5" />
     <axis xyz="0 0 1" />

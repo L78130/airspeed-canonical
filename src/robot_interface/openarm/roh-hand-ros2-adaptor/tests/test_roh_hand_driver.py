@@ -67,10 +67,10 @@ def test_contact_latch_reject_and_retreat():
 
 
 def test_contact_latch_releases_on_tripped_finger_retreat():
-    """Five-mode scenario: thumb_root holds the same pose in ready and grasp,
-    so it can never retreat below its recorded stop target. A latch tripped
-    by the closing fingers must release on trigger release without requiring
-    thumb_root to retreat."""
+    """Five-mode scenario: thumb_root holds the same pose in ready and grasp.
+    A latch tripped by the closing fingers releases on trigger release, and
+    commands that don't close the tripped fingers further are not gated by
+    the constant thumb_root."""
     drv = RohHandDriver(HandDriverConfig(dry_run=True))
     drv.connect()
     grasp = [0.9] * 5 + [1.55]          # thumb_root constant (ready == grasp)
@@ -78,8 +78,26 @@ def test_contact_latch_releases_on_tripped_finger_retreat():
     drv._latched = True
     drv._latched_fingers = [0, 1, 2, 3, 4]  # tripped by monitor, thumb_root not involved
     drv._stop_target_counts = list(drv._last_target_counts)
-    assert drv.command_radians([0.88] * 5 + [1.55]) is False  # still pushing, rejected
-    assert drv.command_radians([0.0] * 5 + [1.55]) is True    # trigger released, accepted
+    assert drv.command_radians([1.0] * 5 + [1.55]) is False  # closing further, rejected
+    assert drv.command_radians([0.0] * 5 + [1.55]) is True   # trigger released, accepted
+    assert drv.contact_latched is False
+    drv.close()
+
+
+def test_contact_latch_releases_when_constant_pose_finger_trips():
+    """Regression (field incident 2026-10-29): thumb_root holds 65000 in both
+    the five-mode ready and grasp poses, so it can never retreat. If it trips
+    (can pressed against the thumb side), trigger release to the ready pose
+    must still clear the latch — the old 2*delta retreat requirement made
+    this impossible and deadlocked the hand until the open button."""
+    drv = RohHandDriver(HandDriverConfig(dry_run=True))
+    drv.connect()
+    thumb_root_rad = counts_to_rad(65000, 1.6)
+    drv.command_radians([0.9] * 5 + [thumb_root_rad])  # grasp
+    drv._latched = True
+    drv._latched_fingers = [5]  # thumb_root tripped alone, as in the logs
+    drv._stop_target_counts = list(drv._last_target_counts)
+    assert drv.command_radians([0.5] * 5 + [thumb_root_rad]) is True  # partial release
     assert drv.contact_latched is False
     drv.close()
 
@@ -120,32 +138,63 @@ def _fsm() -> RohGestureFSM:
                          dict(GESTURE_POSITIONS))
 
 
+def _start(fsm: RohGestureFSM) -> None:
+    """Consume the startup open emit; the FSM then rests at open."""
+    fsm.tick([0.0] * 6, [0.0] * 6)
+
+
+def test_startup_rests_open_no_press_needed():
+    fsm = _fsm()
+    assert not fsm.open_latched
+    cmd, event = fsm.tick([0.0] * 6, [0.0] * 6)
+    assert cmd == pytest.approx([0.0] * 6)
+    assert "startup" in (event or "")
+    cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 6)
+    assert cmd is None  # resting: trigger alone stays open
+    cmd, _ = fsm.tick([0.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0] * 6)  # click -> pinch
+    assert cmd is not None and fsm.mode == "two"
+    cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 6)
+    assert cmd is not None  # trigger now actuates the pinch
+
+
 def test_trigger_interpolates_ready_to_grasp_in_radians():
     fsm = _fsm()
+    _start(fsm)
+    fsm.tick([0.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0] * 6)  # open -> pinch
+    fsm.tick([0.0] * 6, [0.0] * 6)                      # release click
     cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 6)
-    grasp = GESTURE_POSITIONS["five_finger_grasp"]
+    grasp = GESTURE_POSITIONS["two_finger_grasp"]
     expect = [counts_to_rad(c, cr) for c, cr in zip(grasp, CLOSED_RAD)]
     assert cmd == pytest.approx(expect)
 
 
-def test_gesture_cycle_and_point_holds():
+def test_gesture_cycle_toggles_five_two():
     fsm = _fsm()
+    _start(fsm)  # resting at open, mode five
     click = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-    fsm.tick(click, [0.0] * 6)
+    cmd, _ = fsm.tick(click, [0.0] * 6)
     assert fsm.mode == "two"
+    ready = GESTURE_POSITIONS["two_finger_ready_grasp"]
+    expect = [counts_to_rad(c, cr) for c, cr in zip(ready, CLOSED_RAD)]
+    assert cmd == pytest.approx(expect)  # click shows the new gesture
     fsm.tick([0.0] * 6, [0.0] * 6)  # release
-    fsm.tick(click, [0.0] * 6)
-    assert fsm.mode == "point"
-    cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 6)
-    assert cmd is None  # trigger ignored in point mode
+    cmd, _ = fsm.tick(click, [0.0] * 6)
+    assert fsm.mode == "five"  # point masked: cycle wraps straight back
+    ready = GESTURE_POSITIONS["five_finger_ready_grasp"]
+    expect = [counts_to_rad(c, cr) for c, cr in zip(ready, CLOSED_RAD)]
+    assert cmd == pytest.approx(expect)
 
 
 def test_open_latch_and_clear():
     fsm = _fsm()
+    _start(fsm)
     cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 5 + [1.0])  # right B
     assert cmd == pytest.approx([0.0] * 6)
     assert fsm.open_latched
     cmd, _ = fsm.tick([1.0, 0, 0, 0, 0, 0], [0.0] * 6)
     assert cmd is None  # trigger ignored while latched
-    fsm.tick([0.0] * 6, [0.0] * 4 + [1.0, 0.0])  # right A clears
+    cmd, _ = fsm.tick([0.0] * 6, [0.0] * 4 + [1.0, 0.0])  # right A clears
     assert not fsm.open_latched
+    assert cmd == pytest.approx([0.0] * 6)  # clear re-asserts open pose
+    cmd, _ = fsm.tick([0.0] * 6, [0.0] * 6)
+    assert cmd is None  # rests at open until the next click

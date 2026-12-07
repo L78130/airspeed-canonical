@@ -286,7 +286,13 @@ class PlatformCollectionNode(Node):
                 frames_lock=self._frames_lock,
             )
             self._ui.start()
-            self.get_logger().info(f"manual UI at http://{host}:{port}")
+            url = f"http://127.0.0.1:{port}" if host in ("0.0.0.0", "::") else f"http://{host}:{port}"
+            self.get_logger().info(f"manual UI at {url}")
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception as exc:
+                self.get_logger().warn(f"could not open browser for manual UI: {exc}")
         except Exception as exc:
             self.get_logger().warn(f"manual UI failed to start: {exc}")
 

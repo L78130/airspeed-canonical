@@ -9,11 +9,15 @@ canonical changes:
   unit-agnostic
 
 Semantics preserved:
-- trigger interpolates ready→grasp pose for the current mode
-- thumbstick click (rising edge) cycles five → two → point; point holds the
-  point pose and ignores the trigger
+- trigger interpolates ready→grasp pose for the current mode (hold modes
+  like point ignore the trigger)
+- thumbstick click (rising edge) cycles five ↔ two (grasp ↔ pinch); point is
+  masked for now (still in _MODE_GESTURES, just unreachable from the cycle)
+- the hand starts open (rest-at-open from the first tick, no button press
+  needed) and, whenever the latch is released, RESTS at the open pose until
+  the cycle click picks a gesture — it never jumps to a pose on its own
 - open button (default right B) opens the hand and latches; clear button
-  (default right A) releases the latch
+  (default right A) releases the latch into the rest-at-open state
 - resistance/contact latching is NOT here — the driver enforces it and
   releases on retreat commands, which the falling trigger naturally produces
 """
@@ -30,7 +34,7 @@ _MODE_GESTURES = {
     "two": ("two_finger_ready_grasp", "two_finger_grasp"),
     "point": (None, "point"),
 }
-_CYCLE_ORDER = ["five", "two", "point"]
+_CYCLE_ORDER = ["five", "two"]  # point masked for now; re-add to re-enable
 _BUTTON_PRESS_THRESHOLD = 0.5
 
 # Fallback poses in counts, used only if a gesture name is missing from the
@@ -62,8 +66,10 @@ class RohGestureFSM:
         self.config = config
         if config.closed_rad is None or len(config.closed_rad) != NUM_FINGERS:
             raise ValueError("closed_rad must have 6 entries")
-        self.mode = config.default_mode if config.default_mode in _MODE_GESTURES else "five"
+        self.mode = config.default_mode if config.default_mode in _CYCLE_ORDER else _CYCLE_ORDER[0]
         self._open_latched = False
+        self._startup_open_pending = True
+        self._rest_at_open = True
         self._prev_open = False
         self._prev_clear = False
         self._prev_cycle = False
@@ -121,13 +127,19 @@ class RohGestureFSM:
         self._prev_open, self._prev_clear, self._prev_cycle = (
             open_pressed, clear_pressed, cycle_pressed)
 
+        if self._startup_open_pending:
+            self._startup_open_pending = False
+            return self._gesture("open"), f"startup open ({cfg.side})"
+
         if open_rising:
             self._open_latched = True
+            self._rest_at_open = False
             return self._gesture("open"), f"open latched ({cfg.side})"
 
         if clear_rising:
             self._open_latched = False
-            return None, "open latch cleared"
+            self._rest_at_open = True
+            return self._gesture("open"), "open latch cleared, resting open"
 
         if self._open_latched:
             return None, None
@@ -135,15 +147,17 @@ class RohGestureFSM:
         if cycle_rising:
             idx = _CYCLE_ORDER.index(self.mode)
             self.mode = _CYCLE_ORDER[(idx + 1) % len(_CYCLE_ORDER)]
-            if self.mode == "point":
-                return self._gesture("point"), f"mode -> point ({cfg.side})"
-            ready_name, _ = _MODE_GESTURES[self.mode]
-            return self._gesture(ready_name), f"mode -> {self.mode} ({cfg.side})"
-
-        if self.mode == "point":
-            return None, None
+            self._rest_at_open = False  # explicit click: show the new gesture
+            ready_name, grasp_name = _MODE_GESTURES[self.mode]
+            return self._gesture(ready_name or grasp_name), f"mode -> {self.mode} ({cfg.side})"
 
         ready_name, grasp_name = _MODE_GESTURES[self.mode]
+        if ready_name is None:
+            return None, None  # hold mode (point): trigger ignored
+
+        if self._rest_at_open:
+            return None, None  # hold open until the cycle click picks a gesture
+
         ready = self._gesture(ready_name)
         grasp = self._gesture(grasp_name)
         command = [ready[i] + trigger * (grasp[i] - ready[i]) for i in range(NUM_FINGERS)]

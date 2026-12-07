@@ -46,25 +46,52 @@ def body(gs):
             left.vr.control_rate_hz == 20.0, measured=left.vr.control_rate_hz)
 
     closed_rad = left.driver.closed_rad
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
 
-    # -- trigger interpolation (mode five, default)
-    ready = GESTURE_POSITIONS["five_finger_ready_grasp"]
-    grasp = GESTURE_POSITIONS["five_finger_grasp"]
+    # -- startup: hand opens and rests, no button press needed
+    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    gs.gate("fresh FSM starts unlatched", not fsm.open_latched,
+            measured=fsm.open_latched)
+    cmd, event = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
+    gs.gate("first tick -> open command (0 rad all fingers)",
+            cmd is not None and all(abs(v) < 1e-9 for v in cmd),
+            measured=cmd)
+    cmd, _ = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
+    gs.gate("startup rest ignores trigger (click picks a gesture)",
+            cmd is None, measured=cmd)
+
+    click = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+    def fresh_fsm():
+        """FSM past the startup open emit, resting at open in mode open."""
+        f = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+        f.tick([0.0] * 6, [0.0] * 6)                     # startup open emit
+        return f
+
+    def pinch_fsm():
+        """fresh_fsm clicked into pinch mode (the only grasp mode enabled)."""
+        f = fresh_fsm()
+        f.tick(click, [0.0] * 6)                         # open -> pinch ready
+        f.tick([0.0] * 6, [0.0] * 6)                     # release click
+        return f
+
+    # -- trigger interpolation (pinch mode; grasp and point masked)
+    ready = GESTURE_POSITIONS["two_finger_ready_grasp"]
+    grasp = GESTURE_POSITIONS["two_finger_grasp"]
+    fsm = pinch_fsm()
     cmd, _ = fsm.tick([0.0] * 6, [0.0] * 6)
     expect = [counts_to_rad(c, cr) for c, cr in zip(ready, closed_rad)]
-    gs.gate("trigger=0 -> ready pose in radians",
+    gs.gate("trigger=0 -> pinch ready pose in radians",
             cmd is not None and all(abs(a - b) < 1e-9 for a, b in zip(cmd, expect)),
             measured=cmd[:2], threshold=expect[:2])
 
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    fsm = pinch_fsm()
     cmd, _ = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
     expect = [counts_to_rad(c, cr) for c, cr in zip(grasp, closed_rad)]
-    gs.gate("trigger=1 -> grasp pose in radians",
+    gs.gate("trigger=1 -> pinch grasp pose in radians",
             cmd is not None and all(abs(a - b) < 1e-9 for a, b in zip(cmd, expect)),
             measured=cmd[:2], threshold=expect[:2])
 
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    fsm = pinch_fsm()
     cmd, _ = fsm.tick([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
     mid = [counts_to_rad(r + 0.5 * (g - r), cr)
            for r, g, cr in zip(ready, grasp, closed_rad)]
@@ -75,18 +102,17 @@ def body(gs):
             measured=cmd[:2], threshold=mid[:2])
 
     # -- deadzone: trigger below 0.03 reads as 0
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    fsm = pinch_fsm()
     cmd, _ = fsm.tick([0.02, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
     expect = [counts_to_rad(c, cr) for c, cr in zip(ready, closed_rad)]
     gs.gate("trigger below deadzone -> ready pose",
             cmd is not None and all(abs(a - b) < 1e-9 for a, b in zip(cmd, expect)),
             measured=cmd[0])
 
-    # -- gesture cycle: five -> two -> point -> five, rising edge only
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
-    click = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    # -- gesture cycle: five -> two -> five, rising edge only (point masked)
+    fsm = fresh_fsm()
     cmd, event = fsm.tick(click, [0.0] * 6)
-    gs.gate("click rising edge -> mode two + ready pose",
+    gs.gate("click rising edge -> mode two + pinch ready pose",
             fsm.mode == "two" and cmd is not None and "two" in (event or ""),
             measured=(fsm.mode, event))
     cmd2, _ = fsm.tick(click, [0.0] * 6)  # held, not rising -> trigger interp in mode two
@@ -94,15 +120,12 @@ def body(gs):
             fsm.mode == "two" and cmd2 is not None, measured=fsm.mode)
     fsm.tick([0.0] * 6, [0.0] * 6)  # release
     cmd, event = fsm.tick(click, [0.0] * 6)
-    gs.gate("second click -> point mode holds point pose",
-            fsm.mode == "point" and cmd is not None and "point" in (event or ""),
+    gs.gate("second click -> back to five",
+            fsm.mode == "five" and cmd is not None and "five" in (event or ""),
             measured=(fsm.mode, event))
-    cmd, _ = fsm.tick([0.0] * 6, [0.0] * 6)
-    gs.gate("point mode ignores trigger (no command)",
-            cmd is None, measured=cmd)
 
     # -- open latch: right B opens + latches; right A clears
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    fsm = fresh_fsm()
     b_press = [0.0] * 5 + [1.0]
     cmd, event = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], b_press)
     gs.gate("right B rising -> open command + latch set",
@@ -113,15 +136,23 @@ def body(gs):
             cmd is None and fsm.open_latched, measured=(cmd, fsm.open_latched))
     a_press = [0.0] * 4 + [1.0, 0.0]
     cmd, event = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], a_press)
-    gs.gate("right A rising -> latch cleared",
-            not fsm.open_latched and "cleared" in (event or ""),
-            measured=(fsm.open_latched, event))
+    gs.gate("right A rising -> latch cleared, open re-asserted",
+            not fsm.open_latched and "cleared" in (event or "")
+            and cmd is not None and all(abs(v) < 1e-9 for v in cmd),
+            measured=(fsm.open_latched, event, cmd))
+    fsm.tick([0.0] * 6, [0.0] * 6)  # release A
+    cmd, _ = fsm.tick([0.0] * 6, [0.0] * 6)
+    gs.gate("after clear hand rests open (no ready-pose jump)",
+            cmd is None, measured=cmd)
     cmd, _ = fsm.tick([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0] * 6)
-    gs.gate("trigger control resumes after clear",
-            cmd is not None, measured=cmd is not None)
+    gs.gate("after clear, rest still ignores trigger",
+            cmd is None, measured=cmd)
+    cmd, _ = fsm.tick(click, [0.0] * 6)
+    gs.gate("click resumes control from rest (pinch ready)",
+            cmd is not None and fsm.mode == "two", measured=(cmd is not None, fsm.mode))
 
     # -- empty (stale/absent) buttons behave as all-released
-    fsm = RohGestureFSM(left.vr.fsm, dict(GESTURE_POSITIONS))
+    fsm = pinch_fsm()
     cmd, _ = fsm.tick([], [])
     expect = [counts_to_rad(c, cr) for c, cr in zip(ready, closed_rad)]
     gs.gate("absent buttons -> trigger 0 (ready pose, hand opens)",

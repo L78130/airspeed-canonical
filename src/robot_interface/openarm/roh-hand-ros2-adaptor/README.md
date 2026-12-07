@@ -36,9 +36,9 @@ other device — no core changes.
   the contact/stall signature) triggers `safe_stop` and latches the hand.
   Over-threshold current while the finger still advances is free-space
   motion current and does not trip (long sweeps like the thumb_root ready
-  pose draw ~540 mA). Further closing commands are rejected until the
-  operator commands a retreat below the recorded stop position (hysteresis)
-  or fully open.
+  pose draw ~540 mA). Commands that would close a tripped finger past its
+  recorded stop target are rejected; any command that does not do so (e.g.
+  trigger release to the ready pose) clears the latch, as does fully open.
 - Fail-fast: telemetry read failures for > 2 s exit the node non-zero (D10).
 
 ## CAN bus setup (required before starting)
@@ -54,9 +54,9 @@ sudo src/robot_interface/openarm/roh-hand-ros2-adaptor/launch/setup_can.sh
 # hands (PEAK PCAN-USB,      0c72:000c) -> can2/can3, 1 Mbps, restart-ms 100
 ```
 
-Hands: left = can2, right = can3. The two ROH dongles are identical — the
-left/right assignment follows enumeration order; verify per-hand before a
-session. **Single-owner rule:** only one process may own a CAN channel —
+Hands: right = can2, left = can3 (verified on hardware 2026-10-29). The two
+ROH dongles are identical — the left/right assignment follows enumeration
+order; verify per-hand before a session. **Single-owner rule:** only one process may own a CAN channel —
 never run this adaptor alongside the old 115 ROH stack.
 
 ## Run

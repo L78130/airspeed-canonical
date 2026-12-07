@@ -55,7 +55,7 @@ Canonical gesture names:
 | `rest` | Relaxed, slightly curled posture. |
 | `five_finger_ready_grasp` | Safe first pose: fingers partly curled, thumb to the side. |
 | `five_finger_grasp` / `fist` | Whole-hand soft grasp / fist, thumb to the side. |
-| `two_finger_ready_grasp` | Pre-pinch pose: thumb root opposed toward index, slight thumb flex, index open. |
+| `two_finger_ready_grasp` | Pre-pinch pose: thumb root opposed toward index, slight thumb flex, index slightly curled (1/3 of full pinch). |
 | `two_finger_grasp` / `pinch` | Precision thumb–index pinch: index flexes most, thumb flexes moderately, minimal extra thumb-root rotation. |
 | `extend_index` / `point` | Index extended, other fingers flexed. |
 | `victory` | Index and middle extended, ring/pinky flexed. |

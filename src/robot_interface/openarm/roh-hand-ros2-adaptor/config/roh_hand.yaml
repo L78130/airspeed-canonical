@@ -7,9 +7,11 @@
 # (single-owner rule — never run alongside the old 115 stack).
 
 roh_hands:
+  # can3 path is dead (adapter port or cable): hand ACKs but never replies on
+  # can3, works fine on the right hand's can2 cable. Disabled until can3 is fixed.
   - enabled: true
     side: left
-    can_channel: can2
+    can_channel: can3
     can_bitrate: 1000000
     hand_id: 0x02
     master_id: 0x01
@@ -37,10 +39,10 @@ roh_hands:
       enabled: true
       control_rate_hz: 20
       trigger_index: 0          # analog grasp amount, 0.0..1.0
-      gesture_cycle_index: 3    # same-side thumbstick click: five -> two -> point
+      gesture_cycle_index: 3    # same-side thumbstick click: five <-> two (grasp <-> pinch; point masked)
       open_button_side: right   # right B opens/resets BOTH hands (open latch)
       open_button_index: 5
-      clear_latch_button_side: right  # right A clears the open latch
+      clear_latch_button_side: right  # right A clears the open latch (hand rests open until joystick click)
       clear_latch_button_index: 4
       trigger_deadzone: 0.03
       default_mode: five
@@ -59,7 +61,7 @@ roh_hands:
 
   - enabled: true
     side: right
-    can_channel: can3
+    can_channel: can2
     can_bitrate: 1000000
     hand_id: 0x02
     master_id: 0x01
@@ -84,7 +86,7 @@ roh_hands:
       gesture_cycle_index: 3
       open_button_side: right   # right B opens/resets BOTH hands (open latch)
       open_button_index: 5
-      clear_latch_button_side: right  # right A clears the open latch
+      clear_latch_button_side: right  # right A clears the open latch (hand rests open until joystick click)
       clear_latch_button_index: 4
       trigger_deadzone: 0.03
       default_mode: five

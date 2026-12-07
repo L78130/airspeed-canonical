@@ -70,7 +70,7 @@ DEFAULT_POSITION_STALL_ERROR_COUNTS = 2500
 # flexes the most, the thumb flexes moderately, and the thumb root receives
 # only a small additional rotation.  This produces a pad-to-pad precision pinch
 # rather than the power-grasp thumb posture used for whole-hand closure.
-PINCH_PRE_POSITION = (15000, 0, 0, 0, 0, 45000)      # thumb slightly flexed, index open, root opposed
+PINCH_PRE_POSITION = (15000, 16000, 0, 0, 0, 45000)  # thumb slightly flexed, index slightly curled (1/3 of grasp), root opposed
 PINCH_MAX_POSITION = (35000, 48000, 0, 0, 0, 56000)  # thumb moderate, index prioritized, root slightly more opposed
 
 # Canonical gesture target positions.  Position 0 is open/spread, 65535 is closed.

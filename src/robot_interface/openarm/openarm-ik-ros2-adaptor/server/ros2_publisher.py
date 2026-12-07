@@ -31,10 +31,13 @@ class ArmCommandPublisher:
         left_joint_names: list[str],
         right_joint_names: list[str],
         node_name: str = "ik_command_publisher",
+        dagger_candidate: bool = False,
     ) -> None:
         self._left_names = left_joint_names
         self._right_names = right_joint_names
         self._node_name = node_name
+        self._dagger_candidate = dagger_candidate
+        self._calibration_pub = None
         self._ros2_available = False
         self._thread: Optional[threading.Thread] = None
 
@@ -77,6 +80,11 @@ class ArmCommandPublisher:
     # ------------------------------------------------------------------
     # Publish (called from asyncio loop or solver thread)
     # ------------------------------------------------------------------
+
+    def publish_calibration(self, event: str, source_ns: int) -> None:
+        if self._calibration_pub is not None:
+            from std_msgs.msg import String
+            self._calibration_pub.publish(String(data=f"{event} {source_ns}"))
 
     def publish(
         self,
@@ -129,6 +137,7 @@ class ArmCommandPublisher:
             from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
             from sensor_msgs.msg import JointState
             from geometry_msgs.msg import PoseStamped
+            from std_msgs.msg import String
         except ImportError as exc:
             logger.error(f"ROS2 import failed: {exc}")
             self._ros2_available = False
@@ -145,8 +154,13 @@ class ArmCommandPublisher:
         )
 
         node = Node(self._node_name)
-        self._left_joint_pub = node.create_publisher(JointState, '/arm/left/joint_commands', qos)
-        self._right_joint_pub = node.create_publisher(JointState, '/arm/right/joint_commands', qos)
+        if self._dagger_candidate:
+            self._left_joint_pub = node.create_publisher(JointState, '/dagger/vr/left_arm_candidate', qos)
+            self._right_joint_pub = node.create_publisher(JointState, '/dagger/vr/right_arm_candidate', qos)
+            self._calibration_pub = node.create_publisher(String, '/dagger/vr/calibration', 10)
+        else:
+            self._left_joint_pub = node.create_publisher(JointState, '/arm/left/joint_commands', qos)
+            self._right_joint_pub = node.create_publisher(JointState, '/arm/right/joint_commands', qos)
         self._left_pose_pub = node.create_publisher(PoseStamped, '/arm/left/target_pose', qos)
         self._right_pose_pub = node.create_publisher(PoseStamped, '/arm/right/target_pose', qos)
         clock = node.get_clock()

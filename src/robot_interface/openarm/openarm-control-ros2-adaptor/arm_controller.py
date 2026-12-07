@@ -71,7 +71,11 @@ def _move_to_home(follower: OpenArmsFollower, cfg: dict, hold_seconds: float = 5
     fps = cfg.get("arm_state_hz", 30)
 
     has_gravity = follower.pin_robot is not None
-    print(f"      Gravity compensation: {'ON' if has_gravity else 'OFF'}")
+    try:
+        print(f"      Gravity compensation: {'ON' if has_gravity else 'OFF'}")
+    except Exception:
+        pass  # stdout pipe may be dead during deploy_all.sh shutdown —
+              # a raise here would skip the glide-home entirely
 
     start_obs = follower.get_observation()
     start_pos = {
@@ -603,19 +607,29 @@ async def run(cfg: dict, ws_uri: str, *, start_publisher: bool = True) -> None:
                 pass
 
         if follower is not None:
-            print("\nReturning to home (3s)...")
+            # Prints go through _say: on Ctrl+C from deploy_all.sh the awk
+            # logger at the other end of stdout dies first, and a broken-pipe
+            # print here would abort this finally before torque-off —
+            # leaving the motors holding position.
+            def _say(msg: str) -> None:
+                try:
+                    print(msg)
+                except Exception:
+                    pass
+
+            _say("\nReturning to home (3s)...")
             try:
                 _move_to_home(follower, cfg, hold_seconds=return_home_s)
             except (Exception, KeyboardInterrupt):
                 pass
-            print("Disconnecting...")
+            _say("Disconnecting...")
             try:
                 follower.bus_right.disable_torque()
                 follower.bus_left.disable_torque()
                 follower.disconnect()
             except (Exception, KeyboardInterrupt):
                 pass
-            print("Done.")
+            _say("Done.")
 
 
 def main() -> None:

@@ -14,11 +14,25 @@ else:
 import jax
 import jax.numpy as jnp
 import jaxlie
+import numpy as np
 import pyroki as pk
 import yourdfpy
 
 from openarm_ik_solver.robot import BaseRobot, Cost
 from openarm_ik_solver import ram
+
+# Hardware wrist twists about the joint5 axis vs the upstream URDF (z-rotation
+# leaves the joint axis itself unchanged): right +90 deg, left -90 deg
+# (verified on hardware 2026-10-29 — the wrists are mirror-assembled).
+# Must match the webui URDF
+# (webui-monitor/3d_assets/urdf/openarm_bimanual_copy.urdf, joint5 origins).
+_RZ90 = np.array([
+    [0.0, -1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+])
+_JOINT5_TWIST = {"right": _RZ90, "left": _RZ90.T}
 
 
 class OpenArmRobot(BaseRobot):
@@ -31,6 +45,12 @@ class OpenArmRobot(BaseRobot):
         super().__init__()
         self.solver_config = solver_config
         urdf = self._load_urdf(urdf_string)
+
+        # Twist the wrist chains about the joint5 axis so FK matches the
+        # hardware (right +90 deg, left -90 deg).
+        for side, twist in _JOINT5_TWIST.items():
+            joint5 = urdf.joint_map[f"openarm_{side}_joint5"]
+            joint5.origin = joint5.origin @ twist
 
         self.robot: pk.Robot = pk.Robot.from_urdf(urdf)
         self.robot_coll = pk.collision.RobotCollision.from_urdf(urdf)

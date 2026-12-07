@@ -4,7 +4,7 @@
 
 cameras:
   right_wrist:
-    serial: "auto"          # "auto" to discover by index, or a specific serial number
+    serial: "260522279839"  # D405; "auto" to discover by index, or a specific serial number
     topic: "/camera/right_wrist"
     frame_id: "camera_right_wrist_optical_frame"
     streams:
@@ -15,6 +15,7 @@ cameras:
         fps: 30
         encoding: "jpeg"    # rgb8 (raw pixels, stored as-is) or jpeg (compressed at source)
         jpeg_quality: 90
+        rotation: 270       # degrees clockwise: 0, 90, 180, or 270 (270 = 90 counterclockwise)
       # depth:
       #   enabled: false      # requires pyrealsense2 direct access (not yet implemented)
       #   encoding: "16UC1"
@@ -24,7 +25,7 @@ cameras:
       #   enabled: false
 
   head:
-    serial: "auto"
+    serial: "327122072608"  # D435
     topic: "/camera/head"
     frame_id: "camera_head_optical_frame"
     streams:
@@ -37,7 +38,7 @@ cameras:
         jpeg_quality: 90
 
   left_wrist:
-    serial: "auto"
+    serial: "261022278028"  # D405
     topic: "/camera/left_wrist"
     frame_id: "camera_left_wrist_optical_frame"
     streams:
@@ -48,6 +49,7 @@ cameras:
         fps: 30
         encoding: "jpeg"
         jpeg_quality: 90
+        rotation: 270
 
 # Max cameras to discover (limits discovery loop)
 max_cameras: 3

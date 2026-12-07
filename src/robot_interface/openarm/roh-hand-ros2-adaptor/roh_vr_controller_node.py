@@ -129,10 +129,16 @@ def main() -> None:
         default=str(Path(__file__).resolve().parent / "config" / "roh_hand.yaml"),
         help="path to roh_hand.yaml",
     )
+    parser.add_argument("--dagger-candidate", action="store_true",
+                        help="publish only the right hand to the pilot candidate topic")
     args = parser.parse_args()
 
     hands = load_hand_configs(args.config)
     vr_hands = [h for h in hands if h.vr is not None and h.vr.enabled]
+    if args.dagger_candidate:
+        vr_hands = [h for h in vr_hands if h.driver.side == "right"]
+        for hand in vr_hands:
+            hand.ros2.joint_command_topic = "/dagger/vr/right_hand_candidate"
     if not vr_hands:
         print("No enabled hands with a vr: block — nothing to do.", file=sys.stderr)
         sys.exit(1)

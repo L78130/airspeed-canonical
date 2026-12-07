@@ -102,8 +102,11 @@ Per D7, all of it — config-driven from `roh_hand.yaml`:
 - Contact-current safe-stop with trigger-release latch (250 mA, 50 ms poll,
   deadzone hysteresis)
 - Send-delta threshold (~2% of range) to avoid CAN spam
-- Gesture mode cycle (five → two → point) and open/clear latch button
-  semantics (trigger idx 0, joystick click idx 3, right-B open idx 5,
+- Gesture mode cycle (five ↔ two, grasp ↔ pinch; point masked for now) and
+  open/clear latch button semantics — hands boot straight into rest-at-open
+  (no arming press), and clearing the latch (right A) rests the hand at open
+  until the joystick click picks a gesture — (trigger
+  idx 0, joystick click idx 3, right-B open idx 5,
   right-A clear idx 4 — subject to D15 verification)
 - Firmware stall-protection setup (200 mA / 300 ms / retry 500 ms / speed 16)
   and the `_can_lock` serialization of all CAN calls

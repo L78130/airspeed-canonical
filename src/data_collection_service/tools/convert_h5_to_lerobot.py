@@ -2,8 +2,11 @@
 """Convert AIRS HDF5 episode to LeRobot Dataset v3 format.
 
 Maps AIRS streams to LeRobot feature namespaces:
-  Vector streams → observation.state.*  +  action.*
-  Image streams  → observation.images.*  (MP4 video)
+  observation.state ← arm_*/hand_* _joint_state streams
+  action            ← ik_*/hand_* _joint_commands streams
+  Image streams     → observation.images.*  (MP4 video)
+vr_* teleop streams and ik_*_target_pose are excluded (not available at
+inference time) but remain in the source HDF5.
 
 Handles multi-rate async streams: VR@60Hz (1119 frames) is the canonical
 timeline. Slower streams are nearest-timestamp matched.
@@ -34,9 +37,19 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                        fps: int = 60, robot_type: str = "openarm",
                        repo_id: str = "airspeed_episode",
                        vcodec: str = "h264",
-                       *, exclude_failure_demos: bool = False) -> str:
-    """Convert AIRS HDF5 to LeRobot v3 dataset. Returns dataset path."""
-    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+                       *, exclude_failure_demos: bool = False,
+                       dataset=None):
+    """Append one AIRS HDF5 episode to a LeRobot dataset.
+
+    Pass the returned dataset object back in to append further episodes.
+    Uses the v3 API (lerobot >= 0.4) when available, else the openpi-pinned
+    v2.1 API (`lerobot.common.datasets`)."""
+    try:
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+        _v3 = True
+    except ModuleNotFoundError:
+        from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
+        _v3 = False
 
     with h5py.File(h5_path, "r") as f:
         # Fail-fast: new-vintage required attrs
@@ -58,6 +71,7 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
         vr_vectors = []    # 60Hz teleop streams
         ik_vectors = []    # 50Hz IK command streams
         arm_vectors = []   # 20Hz arm state streams
+        hand_vectors = []  # dex-hand command/state streams
         image_streams = [] # camera streams
         for name in f.keys():
             grp = f[name]
@@ -71,6 +85,8 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                     ik_vectors.append(name)
                 elif name.startswith("arm_"):
                     arm_vectors.append(name)
+                elif name.startswith("hand_"):
+                    hand_vectors.append(name)
 
         if not vr_vectors:
             raise ValueError(f"{h5_path}: no vr_* vector streams found")
@@ -95,37 +111,46 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                 "columns": json.loads(grp.attrs.get("columns", "[]")),
             }
 
+        # Training features. state = joint states (arm + hand); action = joint
+        # commands (IK arm + hand). vr_* teleop poses and ik_*_target_pose are
+        # not available at inference time, so they stay in the HDF5 but are
+        # excluded from the dataset.
+        state_streams = [n for n in arm_vectors + hand_vectors if n.endswith("_joint_state")]
+        action_streams = [n for n in ik_vectors + hand_vectors if n.endswith("_joint_commands")]
+        if not state_streams:
+            raise ValueError(f"{h5_path}: no *_joint_state streams for observation.state")
+        if not action_streams:
+            raise ValueError(f"{h5_path}: no *_joint_commands streams for action")
+
         # Validate and collect semantic column names
-        all_vectors = vr_vectors + ik_vectors + arm_vectors
-        seen: set[str] = set()
-        duplicates: set[str] = set()
-        state_names: list[str] = []
-        for name in all_vectors:
-            cols = stream_cache[name]["columns"]
-            if not cols:
-                raise ValueError(
-                    f"{h5_path}: stream {name!r} missing 'columns' attr; "
-                    "old episodes are retired"
-                )
-            for c in cols:
-                if c.startswith("dim_"):
+        def _collect_names(streams: list[str]) -> list[str]:
+            names: list[str] = []
+            for name in streams:
+                cols = stream_cache[name]["columns"]
+                if not cols:
                     raise ValueError(
-                        f"{h5_path}: stream {name!r} uses legacy dim_N naming ({c}); "
+                        f"{h5_path}: stream {name!r} missing 'columns' attr; "
                         "old episodes are retired"
                     )
-                if c in seen:
-                    duplicates.add(c)
-                seen.add(c)
-                state_names.append(c)
+                for c in cols:
+                    if c.startswith("dim_"):
+                        raise ValueError(
+                            f"{h5_path}: stream {name!r} uses legacy dim_N naming ({c}); "
+                            "old episodes are retired"
+                        )
+                    names.append(c)
+            return names
+
+        state_names = _collect_names(state_streams)
+        action_names = _collect_names(action_streams)
+        duplicates = set(state_names) & set(action_names)
         if duplicates:
             raise ValueError(
-                f"{h5_path}: duplicate feature names across streams: {sorted(duplicates)}"
+                f"{h5_path}: duplicate feature names across state/action: {sorted(duplicates)}"
             )
 
-        total_state_dim = len(state_names)
-
         # Warn on per-stream rate deviations from target fps
-        for name in all_vectors + image_streams:
+        for name in state_streams + action_streams + image_streams:
             rate = stream_cache[name]["sample_rate"]
             if rate <= 0.0:
                 continue
@@ -153,12 +178,12 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
         # Build feature schema
         features = {
             "observation.state": {
-                "dtype": "float32", "shape": (total_state_dim,),
+                "dtype": "float32", "shape": (len(state_names),),
                 "names": state_names,
             },
             "action": {
-                "dtype": "float32", "shape": (total_state_dim,),
-                "names": state_names,
+                "dtype": "float32", "shape": (len(action_names),),
+                "names": action_names,
             },
         }
         for cam in image_streams:
@@ -168,36 +193,33 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
                 "names": ["height", "width", "rgb"],
             }
 
-        print(f"  Features: state dim={total_state_dim}, "
+        print(f"  Features: state dim={len(state_names)}, action dim={len(action_names)}, "
               f"cameras={len(image_streams)}")
 
-        # Create dataset
-        dataset = LeRobotDataset.create(
-            repo_id=repo_id, root=output_path, fps=fps,
-            robot_type=robot_type, features=features,
-            vcodec=vcodec,
-        )
+        # Create dataset on first episode, append afterwards
+        if dataset is None:
+            create_kwargs = dict(repo_id=repo_id, root=output_path, fps=fps,
+                                 robot_type=robot_type, features=features)
+            dataset = (LeRobotDataset.create(vcodec=vcodec, **create_kwargs) if _v3
+                       else LeRobotDataset.create(image_writer_processes=4, image_writer_threads=4,
+                                                  **create_kwargs))
 
         task_prompt = str(f.attrs.get("task_prompt", ""))
+
+        def _sample(streams: list[str], query_ts: int) -> np.ndarray:
+            parts = []
+            for name in streams:
+                sc = stream_cache[name]
+                vals = sc["data"][_nearest_idx(sc["ts"], query_ts)]
+                parts.append(np.atleast_1d(np.asarray(vals, dtype=np.float32)))
+            return np.concatenate(parts)
 
         # Convert frames
         for i in range(n_frames):
             query_ts = int(canon_ts[i])
             frame = {}
-
-            # Collect vector state
-            state_parts = []
-            for name in all_vectors:
-                sc = stream_cache[name]
-                idx = _nearest_idx(sc["ts"], query_ts)
-                vals = sc["data"][idx]
-                if vals.ndim == 0:
-                    state_parts.append(np.array([float(vals)], dtype=np.float32))
-                else:
-                    state_parts.append(np.array(vals, dtype=np.float32))
-            state = np.concatenate(state_parts).astype(np.float32)
-            frame["observation.state"] = state
-            frame["action"] = state  # teleop: action = observed state
+            frame["observation.state"] = _sample(state_streams, query_ts)
+            frame["action"] = _sample(action_streams, query_ts)
             frame["task"] = task_prompt
 
             # Decode images
@@ -214,11 +236,22 @@ def convert_to_lerobot(h5_path: Path, output_path: Path,
             if (i + 1) % 200 == 0:
                 print(f"    frame {i + 1}/{n_frames}")
 
-        dataset.save_episode()
-        dataset.finalize()
+        if _v3:
+            dataset.save_episode()
+        else:
+            # The openpi-pinned v2.1 API hardcodes vcodec=libsvtav1, which hangs
+            # on tiny frames; force the requested codec for the encode.
+            import functools
+            import lerobot.common.datasets.lerobot_dataset as _ld
+            _orig_encode = _ld.encode_video_frames
+            _ld.encode_video_frames = functools.partial(_orig_encode, vcodec=vcodec)
+            try:
+                dataset.save_episode()
+            finally:
+                _ld.encode_video_frames = _orig_encode
         print(f"  Saved: {n_frames} frames")
 
-    return str(output_path)
+    return dataset
 
 
 def validate_lerobot(dataset_path: Path) -> dict:
@@ -228,8 +261,9 @@ def validate_lerobot(dataset_path: Path) -> dict:
     meta = dataset_path / "meta"
     if not (meta / "info.json").exists():
         report["errors"].append("meta/info.json missing")
-    if not (meta / "stats.json").exists():
-        report["errors"].append("meta/stats.json missing")
+    # v2.0 writes stats.json; v2.1 writes episodes_stats.jsonl; v3 writes neither here
+    if not (meta / "stats.json").exists() and not (meta / "episodes_stats.jsonl").exists():
+        report["errors"].append("meta stats missing (stats.json or episodes_stats.jsonl)")
 
     # Check info.json content
     with open(meta / "info.json") as f:
@@ -237,11 +271,13 @@ def validate_lerobot(dataset_path: Path) -> dict:
     report["info"] = {"fps": info.get("fps"), "robot_type": info.get("robot_type"),
                       "total_episodes": info.get("total_episodes", "?")}
 
-    # Check stats.json content
-    with open(meta / "stats.json") as f:
-        stats = json.load(f)
-    stat_keys = list(stats.keys())
-    report["stats_keys"] = len(stat_keys)
+    # Check stats content (whichever layout exists)
+    if (meta / "stats.json").exists():
+        with open(meta / "stats.json") as f:
+            report["stats_keys"] = len(json.load(f))
+    else:
+        with open(meta / "episodes_stats.jsonl") as f:
+            report["stats_keys"] = sum(1 for line in f if line.strip())
 
     # Check data parquet exists
     data_dir = dataset_path / "data"
@@ -266,9 +302,12 @@ def validate_lerobot(dataset_path: Path) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Convert AIRS HDF5 to LeRobot v3")
-    parser.add_argument("--hdf5", required=True, help="Path to AIRS .h5 file")
+    parser = argparse.ArgumentParser(description="Convert AIRS HDF5 to LeRobot dataset")
+    parser.add_argument("--hdf5", required=True, nargs="+",
+                        help="Path(s) to AIRS .h5 file(s); all are appended into one dataset")
     parser.add_argument("--output", default="convert/test_artifacts/lerobot_dataset")
+    parser.add_argument("--repo-id", default="airspeed_episode",
+                        help="LeRobot repo_id written into the dataset metadata")
     parser.add_argument("--fps", type=int, default=60, help="Canonical frame rate")
     parser.add_argument("--robot-type", default="openarm")
     parser.add_argument("--vcodec", default="h264",
@@ -279,25 +318,34 @@ def main() -> None:
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent.parent.parent
-    h5 = project_root / args.hdf5
+    h5s = [project_root / p for p in args.hdf5]
     out = project_root / args.output
-
-    if ".trash" in h5.parts:
-        print(f"Skipping .trash episode: {h5}")
-        sys.exit(0)
 
     if args.validate_only:
         report = validate_lerobot(out)
         print(json.dumps(report, indent=2))
         sys.exit(0 if report["valid"] else 1)
 
-    path = convert_to_lerobot(h5, out, fps=args.fps,
-                              robot_type=args.robot_type, vcodec=args.vcodec,
-                              exclude_failure_demos=args.exclude_failure_demos)
-    print(f"\n  Dataset: {path}")
+    dataset = None
+    for h5 in h5s:
+        if ".trash" in h5.parts:
+            print(f"Skipping .trash episode: {h5}")
+            continue
+        dataset = convert_to_lerobot(h5, out, fps=args.fps,
+                                     robot_type=args.robot_type, vcodec=args.vcodec,
+                                     repo_id=args.repo_id,
+                                     exclude_failure_demos=args.exclude_failure_demos,
+                                     dataset=dataset)
+    if dataset is None:
+        print("No episodes converted.")
+        sys.exit(1)
+    finalize = getattr(dataset, "finalize", None)  # v3 API only
+    if finalize is not None:
+        finalize()
+    print(f"\n  Dataset: {out}")
 
     # Validate
-    report = validate_lerobot(Path(path))
+    report = validate_lerobot(Path(out))
     status = "PASS" if report["valid"] else "FAIL"
     print(f"  Validation: {status}")
     print(f"  Info: {report.get('info', {})}")

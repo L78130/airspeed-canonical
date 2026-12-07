@@ -203,6 +203,71 @@ def test_hard_reset_clears_calibration_state(config):
     assert norm.state == CalibrationState.WAITING
 
 
+def _quat_mul(a: list[float], b: list[float]) -> list[float]:
+    """Hamilton product of wxyz quaternions."""
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+
+
+def test_rotation_delta_uses_origin_frame_not_anchor_frame(config):
+    """Anchor tilted 90° yaw at pin: a controller-local pitch must come out as
+    a base-frame rotation about the axis the controller's X actually points to
+    (ROS +X here), not about the anchor-frame axis."""
+    import math
+
+    norm = VRNormalizer(config.vr)
+    norm.set_home_ee({
+        "left": jaxlie.SE3.identity(),
+        "right": jaxlie.SE3.identity(),
+    })
+
+    # Anchor: controller yawed 90° about VR-up (Y) at pin time.
+    anchor_quat = [math.cos(math.pi / 4), 0.0, math.sin(math.pi / 4), 0.0]
+    # Current: extra 0.3 rad pitch about the controller's local X.
+    theta = 0.3
+    local_pitch = [math.cos(theta / 2), math.sin(theta / 2), 0.0, 0.0]
+    current_quat = _quat_mul(anchor_quat, local_pitch)
+
+    store = _make_data_store(
+        head_pos=[0.0, 1.7, 0.0],
+        right_buttons=[0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    )
+    # B-press pins the tilted anchor (identity head yaw -> origin = VR frame).
+    with store._lock:
+        store.right_pose = VRPose(
+            position=[0.2, 1.4, 0.3], orientation_wxyz=anchor_quat,
+            timestamp_s=time.monotonic(),
+        )
+    norm.normalize(store)
+    _set_buttons(store, right=[0.0] * 6)
+    norm.normalize(store)
+
+    _set_buttons(store, right=[0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    result = norm.normalize(store)
+    assert result.state == CalibrationState.ACTIVE
+
+    with store._lock:
+        store.right_pose = VRPose(
+            position=[0.2, 1.4, 0.3], orientation_wxyz=current_quat,
+            timestamp_s=time.monotonic(),
+        )
+    result = norm.normalize(store)
+
+    # Expected: anchor's local X in VR world is (0,0,-1); the axis map sends
+    # that to ROS +X, so the target is a theta rotation about ROS +X.
+    import jax.numpy as jnp
+    expected = jaxlie.SO3(jnp.array([math.cos(theta / 2), math.sin(theta / 2), 0.0, 0.0]))
+    q_err = result.right.rotation().inverse() @ expected
+    angle = 2 * math.acos(min(abs(float(q_err.wxyz[0])), 1.0))
+    assert angle < 1e-3, f"target rotation off by {math.degrees(angle):.2f} deg"
+
+
 def test_home_ee_source_not_mutated_on_reset(config):
     """Regression: _reset must not clear the dict supplied via set_home_ee."""
     norm = VRNormalizer(config.vr)
@@ -236,3 +301,99 @@ def test_home_ee_source_not_mutated_on_reset(config):
     result = norm.normalize(store)
     assert result.state == CalibrationState.READY
     assert "left" in norm._home_ee and "right" in norm._home_ee
+
+
+def test_pilot_calibration_requires_both_controllers_and_a_separate_a_press(config):
+    norm = VRNormalizer(config.vr, dagger_candidate=True)
+    pin = [0.0] * 5 + [1.0]
+    start = [0.0] * 4 + [1.0, 0.0]
+    store = _make_data_store(
+        head_pos=[0.0, 1.7, 0.0], left_pos=[-0.2, 1.4, 0.3]
+    )
+
+    store.update_buttons("right", pin, source_ns=1)
+    assert norm.normalize(store).calibration_event is None
+    store.update_buttons("right", start, source_ns=2)
+    assert norm.normalize(store).state == CalibrationState.WAITING
+    store.update_pose("right", [0.2, 1.4, 0.3], [1.0, 0.0, 0.0, 0.0])
+
+    store.update_buttons("right", [0.0] * 4 + [1.0, 1.0], source_ns=3)
+    result = norm.normalize(store)
+    assert result.state == CalibrationState.READY
+    assert result.calibration_event == ("calibrated", 3)
+    assert result.left is None and result.right is None
+    store.update_buttons("right", [0.0] * 6, source_ns=4)
+    norm.normalize(store)
+    store.update_buttons("right", start, source_ns=5)
+    result = norm.normalize(store)
+    assert result.state == CalibrationState.ACTIVE
+    assert result.calibration_event == ("align", 5)
+    assert result.left is not None and result.right is not None
+
+
+def test_pilot_calibration_anchors_to_measured_arms_and_rejects_missing_state(config):
+    import jax.numpy as jnp
+    norm = VRNormalizer(config.vr, dagger_candidate=True)
+    home_ee = {
+        "left": jaxlie.SE3.from_translation(jnp.array([0.1, 0.2, 0.3])),
+        "right": jaxlie.SE3.from_translation(jnp.array([0.1, -0.2, 0.3])),
+    }
+    measured_ee = {
+        "left": jaxlie.SE3.from_translation(jnp.array([0.4, 0.25, 0.15])),
+        "right": jaxlie.SE3.from_translation(jnp.array([0.45, -0.15, 0.1])),
+    }
+    norm.set_home_ee(home_ee)
+
+    anchored_calls = []
+
+    def provider(ds):
+        joints = ds.get_latest_arm_joints(max_age_s=0.5)
+        if "left" not in joints or "right" not in joints:
+            return None
+        anchored_calls.append(joints)
+        return measured_ee
+
+    norm.set_anchor_ee_provider(provider)
+
+    store = _make_data_store(
+        head_pos=[0.0, 1.7, 0.0],
+        left_pos=[-0.2, 1.4, -0.3],
+        right_pos=[0.2, 1.4, -0.3],
+    )
+    pin = [0.0] * 5 + [1.0]
+    start = [0.0] * 4 + [1.0, 0.0]
+    release = [0.0] * 6
+
+    # Without measured arm joint states, B must refuse to calibrate instead of falling back to home.
+    store.update_buttons("right", pin, source_ns=10)
+    res = norm.normalize(store)
+    assert res.state == CalibrationState.WAITING
+    assert res.calibration_event is None
+    assert not anchored_calls
+
+    # NaN or short arm joint states are ignored.
+    store.update_arm_joints("left", [0.1] * 6)
+    store.update_arm_joints("right", [float("nan")] * 7)
+    assert store.get_latest_arm_joints(max_age_s=0.5) == {}
+
+    # Provide valid 7-joint (and 8-joint with gripper) arm feedback.
+    store.update_arm_joints("left", [0.5, -0.2, 0.1, 1.9, -0.1, 0.0, -0.2])
+    store.update_arm_joints("right", [-0.1, 0.2, 0.0, 1.2, 0.1, 0.2, 0.05, 0.0])
+    store.update_buttons("right", release, source_ns=11)
+    norm.normalize(store)
+    store.update_buttons("right", pin, source_ns=12)
+    res = norm.normalize(store)
+    assert res.state == CalibrationState.READY
+    assert res.calibration_event == ("calibrated", 12)
+    assert len(anchored_calls) == 1
+    assert len(anchored_calls[0]["left"]) == 7 and len(anchored_calls[0]["right"]) == 7
+
+    # Pressing A with controllers stationary produces targets equal to measured_ee, not home_ee.
+    store.update_buttons("right", release, source_ns=13)
+    norm.normalize(store)
+    store.update_buttons("right", start, source_ns=14)
+    res = norm.normalize(store)
+    assert res.state == CalibrationState.ACTIVE
+    assert res.calibration_event == ("align", 14)
+    assert jnp.allclose(res.left.translation(), measured_ee["left"].translation(), atol=1e-5)
+    assert jnp.allclose(res.right.translation(), measured_ee["right"].translation(), atol=1e-5)
