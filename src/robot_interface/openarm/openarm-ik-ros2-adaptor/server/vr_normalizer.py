@@ -6,7 +6,7 @@ import enum
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import jax.numpy as jnp
 import jaxlie
@@ -29,6 +29,7 @@ class NormalizedTarget:
     state: CalibrationState = CalibrationState.WAITING
     left_trigger: float = 0.0
     right_trigger: float = 0.0
+    calibration_event: tuple[str, int] | None = None
 
 
 def _quat_wxyz_to_so3(wxyz: list[float]) -> jaxlie.SO3:
@@ -115,13 +116,15 @@ class VRNormalizer:
     A-button: start IK solving → ACTIVE
     """
 
-    def __init__(self, config: VRConfig) -> None:
+    def __init__(self, config: VRConfig, *, dagger_candidate: bool = False) -> None:
         self.config = config
+        self.dagger_candidate = dagger_candidate
         self.state = CalibrationState.WAITING
         self._vr_origin: jaxlie.SE3 | None = None
         self._calibration_anchor: dict[str, jaxlie.SE3] = {}
         self._home_ee: dict[str, jaxlie.SE3] = {}
         self._home_ee_source: dict[str, jaxlie.SE3] = {}
+        self._anchor_ee_provider: Callable[[VRDataStore], dict[str, jaxlie.SE3] | None] | None = None
         self._last_active_s: float = 0.0
         self._prev_pin_pressed = False
         self._prev_start_pressed = False
@@ -132,6 +135,13 @@ class VRNormalizer:
     def set_home_ee(self, home_ee: dict[str, jaxlie.SE3]) -> None:
         """Set the FK home end-effector poses (from IKService)."""
         self._home_ee_source = home_ee
+
+    def set_anchor_ee_provider(
+        self,
+        provider: Callable[[VRDataStore], dict[str, jaxlie.SE3] | None] | None,
+    ) -> None:
+        """Set dynamic FK anchor provider used on B-press in dagger_candidate mode."""
+        self._anchor_ee_provider = provider
 
     def normalize(self, data_store: VRDataStore) -> NormalizedTarget:
         """Run the full normalization pipeline on latest VR data."""
@@ -183,6 +193,7 @@ class VRNormalizer:
         # immediately activate on the reconnect frame.
         if (
             just_reconnected
+            and not self.dagger_candidate
             and self.state == CalibrationState.WAITING
             and self._was_calibrated
             and self.config.calibration.auto_repin_on_reconnect
@@ -201,21 +212,50 @@ class VRNormalizer:
         self._prev_pin_pressed = pin_pressed_now
         self._prev_start_pressed = start_pressed_now
 
-        # B-button: pin origin + calibrate anchors → READY
-        if pin_rising and head_pose is not None:
-            self._pin_and_calibrate(head_pose, data_store, self._home_ee_source)
-            self._needs_pin = False
-            self._was_calibrated = True
-            self._last_active_s = now
-            print("[CALIBRATION] Origin pinned — press A to start IK solving")
+        right_buttons = button_states.get("right")
+        source_ns = right_buttons.source_ns if right_buttons is not None else 0
+        calibration_event = None
+        # In the pilot, require both controllers and distinct B and A presses.
+        if self.dagger_candidate and pin_rising:
+            self.state = CalibrationState.WAITING
+            self._was_calibrated = False
+        if pin_rising:
+            poses = data_store.get_latest_poses()
+            if head_pose is None:
+                if self.dagger_candidate:
+                    print("[CALIBRATION] WARNING: Cannot calibrate — missing fresh /vr/head_pose")
+            elif self.dagger_candidate and len(poses) != 2:
+                missing = [s for s in ("left", "right") if s not in poses]
+                print(f"[CALIBRATION] WARNING: Cannot calibrate — missing fresh VR controller pose(s): {missing}")
+            else:
+                anchor_ee: dict[str, jaxlie.SE3] | None = self._home_ee_source
+                if self.dagger_candidate and self._anchor_ee_provider is not None:
+                    anchor_ee = self._anchor_ee_provider(data_store)
+                    if not anchor_ee or "left" not in anchor_ee or "right" not in anchor_ee:
+                        print(
+                            "[CALIBRATION] WARNING: Cannot calibrate — missing fresh "
+                            "/arm/left/joint_state or /arm/right/joint_state"
+                        )
+                        anchor_ee = None
+                if anchor_ee is not None:
+                    self._pin_and_calibrate(head_pose, data_store, anchor_ee)
+                    self._needs_pin = False
+                    self._was_calibrated = True
+                    self._last_active_s = now
+                    calibration_event = ("calibrated", source_ns)
+                    if self.dagger_candidate and self._anchor_ee_provider is not None:
+                        print("[CALIBRATION] Origin pinned & anchored to measured arm pose — press A to start IK solving")
+                    else:
+                        print("[CALIBRATION] Origin pinned — press A to start IK solving")
 
         # A-button: start IK solving → ACTIVE (requires calibration first)
-        if start_rising:
+        if start_rising and not (self.dagger_candidate and pin_rising):
             if not self._was_calibrated:
                 print("[CALIBRATION] WARNING: Press B first to pin origin and normalize position, then press A")
             elif self.state == CalibrationState.READY:
                 self.state = CalibrationState.ACTIVE
                 self._last_active_s = now
+                calibration_event = ("align", source_ns)
                 print("[CALIBRATION] IK solving ACTIVE — press B to re-pin at any time")
 
         # Produce targets only if ACTIVE
@@ -223,11 +263,13 @@ class VRNormalizer:
             result = self._produce_targets(data_store)
             result.left_trigger = left_trigger
             result.right_trigger = right_trigger
+            result.calibration_event = calibration_event
             self._last_active_s = now
             return result
 
         return NormalizedTarget(state=self.state,
-                                left_trigger=left_trigger, right_trigger=right_trigger)
+                                left_trigger=left_trigger, right_trigger=right_trigger,
+                                calibration_event=calibration_event)
 
     def pin_and_calibrate(
         self,
@@ -293,10 +335,12 @@ class VRNormalizer:
             rebased = self._rebase_pose(poses[side])
             anchor = self._calibration_anchor[side]
 
-            # Compute delta from anchor (identity when hands haven't moved)
-            delta = anchor.inverse() @ rebased
-            delta_pos = delta.translation()
-            delta_rot = delta.rotation()
+            # Delta from anchor expressed in the origin frame. Using
+            # anchor.inverse() @ rebased here would leave the delta in the
+            # anchor (controller-at-pin-time) frame, executing wrist rotations
+            # about the controller's pin-time axes instead of the base axes.
+            delta_pos = rebased.translation() - anchor.translation()
+            delta_rot = rebased.rotation() @ anchor.rotation().inverse()
 
             # Apply axis mapping: VR native → ROS REP-103 intermediate
             # Position: mat @ pos * scale

@@ -11,10 +11,11 @@ safety semantics (D7):
   (avoids CAN spam)
 - contact-current stop with latch: when any finger current crosses the
   lowest enabled threshold while closing/holding, the hand is stopped and
-  further closing commands are rejected until the operator commands the
-  TRIPPED fingers back below their recorded stop positions (hysteresis) or
-  fully open — fingers holding a constant pose (e.g. thumb_root in the
-  five-finger ready/grasp poses) do not block the release
+  commands that close a TRIPPED finger past its recorded stop target are
+  rejected until the operator stops doing so (a compliant command clears the
+  latch) or fully opens — a tripped finger holding a constant pose (e.g.
+  thumb_root in the five-finger ready/grasp poses) therefore cannot deadlock
+  the release
 - a short monitor cooldown after large pose jumps avoids false stops from
   transient currents
 
@@ -170,9 +171,8 @@ class RohHandDriver:
         """Execute a 6-finger radian command. Returns True if sent to the hand.
 
         Rejected (returns False) when:
-        - the contact latch is active and the command does not retreat the
-          latched (tripped) fingers below their recorded stop positions
-          (hysteresis = 2x send-delta), or
+        - the contact latch is active and the command would close a latched
+          (tripped) finger past its recorded stop target, or
         - the command is below the send-delta threshold (CAN spam guard).
         """
         cfg = self.config
@@ -181,27 +181,29 @@ class RohHandDriver:
 
         with self._state_lock:
             if self._latched:
-                release_counts = 2 * self._delta_counts
                 stop = self._stop_target_counts or [0] * NUM_FINGERS
-                # Only the tripped fingers must retreat; fingers that held a
-                # constant pose through the grasp (e.g. thumb_root in five
-                # mode) are not part of the contact and must not block the
-                # release. No recorded mask (e.g. latch set externally) falls
-                # back to requiring all fingers to retreat.
+                # Only the tripped fingers are gated, and only against closing
+                # FURTHER past the stop target — not a required retreat. A
+                # tripped finger holding a constant pose (e.g. thumb_root in
+                # five mode, 65000 in ready and grasp alike) can never
+                # retreat, so a retreat requirement deadlocks the latch
+                # (field incident 2026-10-29). Re-closing past the stop
+                # re-trips via the monitor within ~2 polls. No recorded mask
+                # (e.g. latch set externally) gates all fingers.
                 masked = (
                     self._latched_fingers
                     if self._latched_fingers
                     else range(NUM_FINGERS)
                 )
                 retreating = all(
-                    target[i] <= stop[i] - release_counts for i in masked
+                    target[i] <= stop[i] for i in masked
                 ) or all(t == 0 for t in target)
                 if not retreating:
                     return False
                 self._latched = False
                 self._latched_fingers = None
                 self._stop_target_counts = None
-                logger.info("ROH (%s): contact latch released by retreat command", cfg.side)
+                logger.warning("ROH (%s): contact latch released by retreat command", cfg.side)
 
             last = self._last_target_counts
             if last is not None and max(

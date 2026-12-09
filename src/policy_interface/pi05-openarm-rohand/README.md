@@ -51,18 +51,8 @@ python ../robot_interface/openarm/openarm-control-ros2-adaptor/arm_controller.py
 ```
 
 Action chunks execute open-loop at 60 Hz (the dataset's canonical fps);
-inference refills in the background, and the refill margin depends on the
-route the next call takes:
-
-- `--infer-margin` (code default 15; `deploy_all_rtc.sh` passes 20 = 333 ms):
-  the call reuses a cached subtask — ~280 ms median.
-- `--infer-margin-fresh` (default 30 = 500 ms): the call will decode a fresh
-  subtask — ~455 ms median, 531 ms p90. Also used on servers without a subtask
-  stage, whose cache never fills.
-
-The margin is clamped to at most one step less than the chunk, and the
-trigger is `>=`, so a margin switch mid-chunk cannot skip it. If any
-observation stream is older than `--stale-timeout` (0.5 s) the node
+inference refills in the background when 25 steps remain (`--infer-margin`).
+If any observation stream is older than `--stale-timeout` (0.5 s) the node
 stops streaming and the arms return home via arm_controller's own timeout.
 
 ## Subtask-stage servers (`pi05_openarm_rohand_subtask_*`)
@@ -76,7 +66,6 @@ keeps the low-level condition stable across chunk boundaries.
 
 `--subtask-refresh-interval 0` restores the old behavior (decode on every
 replan). A server without a subtask stage never returns a `subtask`, so the
-cache stays empty and every call takes the fresh-decode refill margin
-(30 steps) — its 0.3-0.5 s latency needs that runway too. The cache lives in
+cache stays empty and nothing changes for it. The cache lives in
 `subtask_cache.py` (no ROS imports); `test_subtask_cache.py` exercises it with a
 fake policy.

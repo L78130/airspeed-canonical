@@ -357,7 +357,7 @@ def main() -> None:
     parser.add_argument("--prompt", default="grasp can into bowl",
                         help="must match the training prompts: 'pinch pen into bowl' / 'grasp can into bowl'")
     parser.add_argument("--action-hz", type=float, default=60.0)
-    parser.add_argument("--infer-margin", type=int, default=15)
+    parser.add_argument("--infer-margin", type=int, default=25)
     parser.add_argument("--stale-timeout", type=float, default=0.5)
     parser.add_argument("--gesture-hold-steps", type=int, default=10,
                         help="consecutive disagreeing predictions before switching gesture")

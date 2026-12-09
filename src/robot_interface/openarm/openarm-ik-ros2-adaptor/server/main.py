@@ -50,6 +50,9 @@ def _parse_args() -> argparse.Namespace:
             "Example: --solver-config config/solver_stable.yaml"
         ),
     )
+    parser.add_argument("--port", type=int, help="override the IK WebSocket and HTTP port")
+    parser.add_argument("--dagger-candidate", action="store_true",
+                        help="produce VR candidates for the DAgger policy node")
     return parser.parse_args()
 
 
@@ -85,13 +88,13 @@ def main() -> None:
         solver_path = _PROJECT_ROOT / solver_path
 
     config = load_config(_PROJECT_ROOT / "config", solver_config_path=solver_path)
-    app = create_ws_app(config)
+    app = create_ws_app(config, dagger_candidate=args.dagger_candidate)
 
     # Start dedicated static file server for the 3D monitoring UI on port 8080
     _start_webui_static_server(_PROJECT_ROOT / "webui-monitor")
 
     host = config.server.host
-    port = config.server.port
+    port = args.port if args.port is not None else config.server.port
     print(f"[startup] IK service: http://localhost:{port}")
     web.run_app(app, host=host, port=port)
 

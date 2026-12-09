@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# RTC variant of deploy_all.sh — same full deployment, but for an RTC-capable
-# policy server (openpi >= 2026-11-10 with sample_actions rtc_* kwargs):
-#   * warms up the server's RTC jit variant before the policy node connects
-#     (first RTC call compiles for minutes and would otherwise drop the node);
-#   * runs policy_node with --infer-margin 20 (RTC inference is ~300 ms on the
-#     cached-subtask route; the default margin 15 = 250 ms at 60 Hz lets the old
-#     chunk run dry). The fresh-decode route (~455 ms) uses the node's default
-#     --infer-margin-fresh 30 = 500 ms, so no extra flag is needed here.
+# Full RTC deployment: cameras + ROHand driver + policy node + arm controller.
+# deploy.sh / deploy_all.sh / deploy_all_rtc.sh run the SAME pipeline
+# (RTC warmup via warmup_rtc.py, policy_node --infer-margin 30, dumps/) —
+# they differ only in how many terminals you need:
+#   deploy_all_rtc.sh / deploy_all.sh : everything in one terminal
+#   deploy.sh                         : arm controller in its own terminal
+#
+# Why the warmup + margin: the server's first RTC call compiles a jit variant
+# for minutes and would otherwise drop the policy node's connection; RTC
+# inference is ~300 ms, so the default margin 25 (~400 ms at 60 Hz) would let
+# the old chunk run dry.
 # policy_node always sends rtc_* keys when a leftover chunk exists; with an
 # old server the keys are silently ignored and behavior falls back to the
 # plain hard swap. Every inference's state+chunk and the first calls' camera
@@ -34,7 +37,7 @@ WS_PORT=5200
 mkdir -p "$LOG_DIR"
 
 source /opt/ros/humble/setup.bash
-source "$HOME_DIR/airspeed/.venv/bin/activate"
+source "$HOME_DIR/airspeed-canonical/.venv/bin/activate"
 export PYTHONUNBUFFERED=1  # keep child python output line-buffered through pipes
 
 PIDS=""
@@ -90,7 +93,7 @@ run_quiet() {
     PIDS="$PIDS $!"
 }
 
-if ! (echo > /dev/tcp/127.0.0.1/8000) 2>/dev/null; then
+if ! curl -sf http://localhost:8000/healthz >/dev/null 2>&1; then
     echo "WARNING: no policy server on localhost:8000 — start it first: bash serve.sh" >&2
 else
     echo "=== [0/4] RTC warmup (first RTC call compiles; may take minutes) ==="
@@ -100,17 +103,17 @@ fi
 
 echo "=== [1/4] Cameras (quiet after startup) ==="
 run_quiet camera 15 bash -c \
-    "cd '$HOME_DIR/airspeed/src/sensor_interface/camera-stream-adaptor' && exec python3 camera_publisher.py"
+    "cd '$HOME_DIR/airspeed-canonical/src/sensor_interface/camera-stream-adaptor' && exec python3 camera_publisher.py"
 
 echo "=== [2/4] ROHand driver (quiet after startup) ==="
 run_quiet rohand 15 bash \
-    "$HOME_DIR/airspeed/src/robot_interface/openarm/roh-hand-ros2-adaptor/launch/start.sh"
+    "$HOME_DIR/airspeed-canonical/src/robot_interface/openarm/roh-hand-ros2-adaptor/launch/start.sh"
 
 sleep 3  # let cameras + hand come up before the policy node starts waiting
 
-echo "=== [3/4] Policy node ${DRY_RUN:-(live)} (RTC, infer-margin 20/30 fresh; background, full output below) ==="
+echo "=== [3/4] Policy node ${DRY_RUN:-(live)} (RTC, infer-margin 30; background, full output below) ==="
 cd "$SCRIPT_DIR"
-python policy_node.py $DRY_RUN --policy-host localhost --prompt "$PROMPT" --infer-margin 20 \
+python policy_node.py $DRY_RUN --policy-host localhost --prompt "$PROMPT" --infer-margin 30 \
     --dump-dir "$SCRIPT_DIR/dumps" &
 POLICY_PID=$!
 PIDS="$PIDS $POLICY_PID"
@@ -126,7 +129,7 @@ done
 
 echo "=== [4/4] Arm controller (quiet after startup) — ARMS MOVE TO HOME NOW ==="
 run_quiet arm 15 bash -c \
-    "cd '$HOME_DIR/airspeed/src/robot_interface/openarm/openarm-control-ros2-adaptor' && exec python arm_controller.py --ws-uri ws://localhost:$WS_PORT/ws/arm"
+    "cd '$HOME_DIR/airspeed-canonical/src/robot_interface/openarm/openarm-control-ros2-adaptor' && exec python arm_controller.py --ws-uri ws://localhost:$WS_PORT/ws/arm"
 
 echo "=== Rollout running (Ctrl+C or q+Enter stops everything; arms return home on stream timeout) ==="
 while kill -0 "$POLICY_PID" 2>/dev/null; do

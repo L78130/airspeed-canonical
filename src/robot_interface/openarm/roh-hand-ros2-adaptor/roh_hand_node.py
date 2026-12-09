@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -76,7 +77,12 @@ class RohHandNode(Node):
                     f"hand={self.hand.driver.side}: telemetry reads failing for "
                     f">{READ_FAILURE_TIMEOUT_S}s — failing fast"
                 )
-                raise SystemExit(2)
+                # SystemExit from a timer callback does not terminate the
+                # process under MultiThreadedExecutor (observed 2026-10-29:
+                # error spammed at 30 Hz for 40+ s) — hard-exit instead. The
+                # OS releases the CAN socket; safe_stop would fail anyway
+                # since the bus is what died.
+                os._exit(2)
             return
         self._first_failure_at = None
 

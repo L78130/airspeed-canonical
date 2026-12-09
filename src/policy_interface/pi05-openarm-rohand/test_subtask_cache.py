@@ -128,7 +128,6 @@ def test_old_server_without_subtask_stays_inert():
 
 
 def test_will_decode_empty_cache():
-    # Covers both "cache disabled" and "non-subtask server never fills it".
     clock = FakeClock()
     cache = SubtaskCache(1.0)
     assert cache.will_decode(clock()) is True
@@ -148,8 +147,8 @@ def test_will_decode_true_after_interval_passed():
     cache = SubtaskCache(1.0)
     policy = FakePolicy({})
     infer_with_subtask(policy, {"prompt": "p"}, cache, clock)
-    infer_with_subtask(policy, {"prompt": "p"}, cache, clock)  # in-interval reuse must not extend
-    assert cache.will_decode(1.0) is True  # deadline counts from the last decode
+    infer_with_subtask(policy, {"prompt": "p"}, cache, clock)
+    assert cache.will_decode(1.0) is True
 
 
 def test_will_decode_interval_zero_always_true():

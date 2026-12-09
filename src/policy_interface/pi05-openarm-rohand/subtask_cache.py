@@ -12,8 +12,8 @@ cached text does not extend it, so the server still re-decodes every
 
 `refresh_interval = 0` disables the cache — every replan decodes (old behavior).
 A server whose policy has no subtask stage simply never returns a subtask, so
-the cache stays empty; `will_decode` is then always True and the control loop
-keeps the larger fresh-decode refill margin.
+the cache stays empty; `will_decode` remains true so the control loop uses the
+larger fresh-decode refill margin.
 
 No ROS imports here: policy_node.py owns the ROS side, test_subtask_cache.py
 drives this module with a fake policy.
@@ -41,12 +41,14 @@ class SubtaskCache:
     def note(self, msg: str) -> None:
         self._log(msg)
 
-    def will_decode(self, now: float) -> bool:
-        """True if a call starting now would decode a fresh subtask (no valid cache).
+    def age(self, now: float) -> float | None:
+        """Seconds since the last fresh response, if the cache has text."""
+        if not self.enabled or self._text is None:
+            return None
+        return now - self._stamp
 
-        Same condition as `attach` returning None; used by the control loop to
-        pick a larger refill margin for the slow decode route.
-        """
+    def will_decode(self, now: float) -> bool:
+        """Return whether a call starting now would need to decode a subtask."""
         return not self.enabled or self._text is None or (now - self._stamp) >= self.refresh_interval
 
     def attach(self, obs: dict, now: float) -> str | None:
@@ -76,12 +78,12 @@ class SubtaskCache:
         return text
 
 
-def infer_with_subtask(policy, obs: dict, cache: SubtaskCache, clock=time.monotonic):
+def infer_with_subtask(policy, obs: dict, cache: SubtaskCache, clock=time.monotonic, *, force_fresh=False):
     """Attach a fresh cached subtask, run the policy, refresh the cache.
 
     Returns (result, subtask_text, source) with source in {"fresh", "cached", "none"}.
     """
-    attached = cache.attach(obs, clock())
+    attached = None if force_fresh else cache.attach(obs, clock())
     result = policy.infer(obs)
     text = result.get("subtask")
     if text is None:

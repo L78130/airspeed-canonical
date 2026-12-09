@@ -1,0 +1,4 @@
+# Hand Retarget Interface — active adaptor(s).
+# Uncomment once an adaptor with launch/start.sh exists.
+# adaptors:
+#   - "anydexretarget-ros2-adaptor"

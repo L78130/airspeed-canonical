@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Deploy the fine-tuned pi05 policy on OpenArm + ROHand Lite.
 #
-# Starts: cameras, ROHand driver (quiet: full output for the first seconds,
-# then warnings/errors only), then the policy node in the FOREGROUND
-# (its output scrolls). Ctrl+C stops the policy node; the cleanup trap
-# kills cameras + hand driver.
+# Same pipeline as deploy_all_rtc.sh (RTC warmup, --infer-margin 30, dumps/),
+# but split across terminals: this script starts cameras, ROHand driver
+# (quiet: full output for the first seconds, then warnings/errors only) and
+# the policy node in the FOREGROUND (its output scrolls); the arm controller
+# is run separately. Ctrl+C stops the policy node; the cleanup trap kills
+# cameras + hand driver.
 #
 # NOT started here — run each in its own terminal:
 #   Policy server:  bash serve.sh   (pick model + checkpoint from the menu)
-#   Arm controller: cd ~/airspeed/src/robot_interface/openarm/openarm-control-ros2-adaptor \
+#   Arm controller: cd ~/airspeed-canonical/src/robot_interface/openarm/openarm-control-ros2-adaptor \
 #                     && python arm_controller.py --ws-uri ws://localhost:5200/ws/arm
 #
 # Usage:
@@ -36,7 +38,7 @@ LOG_DIR="$SCRIPT_DIR/logs"
 mkdir -p "$LOG_DIR"
 
 source /opt/ros/humble/setup.bash
-source "$HOME_DIR/airspeed/.venv/bin/activate"
+source "$HOME_DIR/airspeed-canonical/.venv/bin/activate"
 export PYTHONUNBUFFERED=1  # keep child python output line-buffered through pipes
 
 PIDS=""
@@ -69,18 +71,27 @@ run_quiet() {
     PIDS="$PIDS $!"
 }
 
+if ! curl -sf http://localhost:8000/healthz >/dev/null 2>&1; then
+    echo "WARNING: no policy server on localhost:8000 — start it first: bash serve.sh" >&2
+else
+    echo "=== [0/3] RTC warmup (first RTC call compiles; may take minutes) ==="
+    python "$SCRIPT_DIR/warmup_rtc.py" --prompt "$PROMPT" || \
+        echo "WARNING: RTC warmup failed — first policy_node call may stall; continuing" >&2
+fi
+
 echo "=== [1/3] Cameras (quiet after startup) ==="
 run_quiet camera 15 bash -c \
-    "cd '$HOME_DIR/airspeed/src/sensor_interface/camera-stream-adaptor' && exec python3 camera_publisher.py"
+    "cd '$HOME_DIR/airspeed-canonical/src/sensor_interface/camera-stream-adaptor' && exec python3 camera_publisher.py"
 
 echo "=== [2/3] ROHand driver (quiet after startup) ==="
 run_quiet rohand 15 bash \
-    "$HOME_DIR/airspeed/src/robot_interface/openarm/roh-hand-ros2-adaptor/launch/start.sh"
+    "$HOME_DIR/airspeed-canonical/src/robot_interface/openarm/roh-hand-ros2-adaptor/launch/start.sh"
 
 sleep 3  # let cameras + hand come up before the policy node starts waiting
 
-echo "=== [3/3] Policy node ${DRY_RUN:-(live)} (foreground, Ctrl+C stops all) ==="
+echo "=== [3/3] Policy node ${DRY_RUN:-(live)} (RTC, infer-margin 30; foreground, Ctrl+C stops all) ==="
 cd "$SCRIPT_DIR"
-python policy_node.py $DRY_RUN --policy-host localhost --prompt "$PROMPT" || true
+python policy_node.py $DRY_RUN --policy-host localhost --prompt "$PROMPT" --infer-margin 30 \
+    --dump-dir "$SCRIPT_DIR/dumps" || true
 
 cleanup

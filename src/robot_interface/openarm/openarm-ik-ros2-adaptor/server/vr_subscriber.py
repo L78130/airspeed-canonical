@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ class VRButtonState:
     """Button state from a VR controller with timestamp."""
     buttons: list[float] = field(default_factory=list)
     timestamp_s: float = 0.0
+    source_ns: int = 0
 
 
 @dataclass
@@ -45,6 +47,8 @@ class VRDataStore:
         self.head_pose: VRPose = VRPose()
         self.left_buttons: VRButtonState = VRButtonState()
         self.right_buttons: VRButtonState = VRButtonState()
+        self.left_arm_joints: tuple[list[float], float] | None = None
+        self.right_arm_joints: tuple[list[float], float] | None = None
         self.raw_data: dict[str, Any] = field(default_factory=dict)
         self._raw_timestamp_s: float = 0.0
         self._connected: bool = False
@@ -63,16 +67,40 @@ class VRDataStore:
             self._connected = True
             self._last_message_s = now
 
-    def update_buttons(self, side: str, buttons: list[float]) -> None:
+    def update_buttons(self, side: str, buttons: list[float], source_ns: int = 0) -> None:
         now = time.monotonic()
         with self._lock:
-            state = VRButtonState(buttons=buttons, timestamp_s=now)
+            state = VRButtonState(buttons=buttons, timestamp_s=now, source_ns=source_ns)
             if side == "left":
                 self.left_buttons = state
             elif side == "right":
                 self.right_buttons = state
             self._connected = True
             self._last_message_s = now
+
+    def update_arm_joints(self, side: str, positions: list[float]) -> None:
+        if len(positions) < 7:
+            return
+        vals = [float(v) for v in positions[:7]]
+        if not all(math.isfinite(v) for v in vals):
+            return
+        now = time.monotonic()
+        with self._lock:
+            if side == "left":
+                self.left_arm_joints = (vals, now)
+            elif side == "right":
+                self.right_arm_joints = (vals, now)
+
+    def get_latest_arm_joints(self, max_age_s: float | None = None) -> dict[str, list[float]]:
+        """Return fresh 7-joint arm readings (rad) keyed by side."""
+        now = time.monotonic()
+        limit = self.stale_timeout_s if max_age_s is None else max_age_s
+        with self._lock:
+            result: dict[str, list[float]] = {}
+            for side, sample in [("left", self.left_arm_joints), ("right", self.right_arm_joints)]:
+                if sample is not None and (now - sample[1]) < limit:
+                    result[side] = list(sample[0])
+            return result
 
     def update_raw(self, data: dict[str, Any]) -> None:
         now = time.monotonic()
@@ -153,8 +181,9 @@ class VRSubscriber:
     and the system falls back to keyboard/idle control.
     """
 
-    def __init__(self, config: VRConfig) -> None:
+    def __init__(self, config: VRConfig, *, dagger_candidate: bool = False) -> None:
         self.config = config
+        self._dagger_candidate = dagger_candidate
         self.data_store = VRDataStore(stale_timeout_s=config.calibration.stale_timeout_s)
         self._thread: threading.Thread | None = None
         self._ros2_available = False
@@ -213,7 +242,7 @@ class VRSubscriber:
             from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
             from geometry_msgs.msg import PoseStamped
             from std_msgs.msg import String
-            from sensor_msgs.msg import Joy
+            from sensor_msgs.msg import JointState, Joy
         except ImportError as exc:
             logger.error(f"ROS2 import failed in subscriber thread: {exc}")
             self._ros2_available = False
@@ -243,7 +272,8 @@ class VRSubscriber:
             )
 
         def _parse_buttons(msg: Joy, side: str) -> None:
-            self.data_store.update_buttons(side=side, buttons=list(msg.axes))
+            stamp = msg.header.stamp
+            self.data_store.update_buttons(side, list(msg.axes), stamp.sec * 10**9 + stamp.nanosec)
 
         def _parse_raw(msg: String) -> None:
             import json
@@ -258,6 +288,19 @@ class VRSubscriber:
         node.create_subscription(Joy, topics.left_buttons, lambda m: _parse_buttons(m, "left"), qos_profile)
         node.create_subscription(Joy, topics.right_buttons, lambda m: _parse_buttons(m, "right"), qos_profile)
         node.create_subscription(String, topics.raw_data, _parse_raw, qos_profile)
+        if self._dagger_candidate:
+            node.create_subscription(
+                JointState,
+                "/arm/left/joint_state",
+                lambda m: self.data_store.update_arm_joints("left", list(m.position)),
+                qos_profile,
+            )
+            node.create_subscription(
+                JointState,
+                "/arm/right/joint_state",
+                lambda m: self.data_store.update_arm_joints("right", list(m.position)),
+                qos_profile,
+            )
 
         executor = SingleThreadedExecutor()
         executor.add_node(node)

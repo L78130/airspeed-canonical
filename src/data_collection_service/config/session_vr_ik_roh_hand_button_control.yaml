@@ -60,7 +60,7 @@ session:
         field_name: axes
         button_index: 4
         threshold: 0.5
-  notes: "ROH hand session. VR left controller: menu btn(idx 5) toggles start/stop; thumbstick btn(idx 4) aborts/deletes. Hand control: trigger(idx 0) grasps, thumbstick click(idx 3) cycles five/two/point, right B(idx 5) opens+latches both hands, right A(idx 4) clears latch."
+  notes: "ROH hand session. Hands start open, no arming press needed; joystick click picks a gesture. VR left controller: menu btn(idx 5) toggles start/stop; thumbstick btn(idx 4) aborts/deletes. Hand control: thumbstick click(idx 3) toggles grasp(five)/pinch(two) (point masked), trigger(idx 0) actuates the current gesture, right B(idx 5) opens+latches both hands, right A(idx 4) clears latch."
 
 storage:
   root: data/episodes

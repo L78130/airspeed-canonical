@@ -50,6 +50,7 @@ class IKService:
         home_rad = config.robot.home_position_rad
         self.q_current = np.array(home_rad, dtype=np.float32)
         self._home_rad = home_rad
+        self._anchor_rad = np.array(home_rad, dtype=np.float32)
         self.audit_log = AuditLogger(max_entries=10000)
 
         # Compute FK at home for end-effector poses
@@ -117,7 +118,30 @@ class IKService:
     def reset_to_home(self) -> None:
         """Reset q_current to the configured HOME_POSITION."""
         import numpy as np
-        self.q_current = np.array(self._home_rad, dtype=np.float32)
+        self._anchor_rad = np.array(self._home_rad, dtype=np.float32)
+        self.q_current = self._anchor_rad.copy()
+
+    def anchor_to_joints(
+        self,
+        left_arm: list[float],
+        right_arm: list[float],
+    ) -> dict[str, jaxlie.SE3]:
+        """Seed IK warm-start at measured arm joints and return their FK EE poses."""
+        import numpy as np
+        if len(left_arm) != 7 or len(right_arm) != 7:
+            raise ValueError(f"expected 7+7 arm joints, got {len(left_arm)}+{len(right_arm)}")
+        q_config = np.array(
+            [*left_arm, self._home_rad[7], *right_arm, self._home_rad[15]],
+            dtype=np.float32,
+        )
+        self._anchor_rad = q_config
+        self.q_current = q_config.copy()
+        fk = self.robot.forward_kinematics(self._home_to_solver_order(q_config))
+        return {
+            side: fk[side]
+            for side in ("left", "right")
+            if fk.get(side) is not None
+        }
 
     async def solve_targets(
         self,
@@ -146,7 +170,7 @@ class IKService:
 
         # Warm-start: home pose = deterministic, consistent. Previous = responsive.
         if self.config.solver.use_home_warm_start:
-            q_input = np.array(self._home_rad, dtype=np.float32)
+            q_input = self._anchor_rad.copy()
         else:
             q_input = self.q_current
         q_input_list = q_input.tolist()

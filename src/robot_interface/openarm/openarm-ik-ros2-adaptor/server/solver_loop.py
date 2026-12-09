@@ -39,6 +39,7 @@ async def solver_loop(
     3. Idle (no target)
     """
     print("[solver_loop] Starting 50 Hz solver loop")
+    dagger_candidate = app.get("dagger_candidate", False)
 
     while True:
         t_start = time.monotonic()
@@ -48,7 +49,7 @@ async def solver_loop(
             app["reset_home_requested"] = False
             ik_service.reset_to_home()
             # Pin origin + calibrate from current VR positions (same as B-button)
-            if vr_normalizer is not None and vr_subscriber is not None:
+            if not dagger_candidate and vr_normalizer is not None and vr_subscriber is not None:
                 head_pose = vr_subscriber.data_store.get_head_pose()
                 if head_pose is not None:
                     vr_normalizer.pin_and_calibrate(
@@ -67,10 +68,14 @@ async def solver_loop(
         if vr_normalizer is not None and vr_subscriber is not None:
             prev_state = vr_normalizer.state.value
             vr_result = vr_normalizer.normalize(vr_subscriber.data_store)
-            # B-button pin also resets arms to home
-            if vr_result.state.value == "ready" and prev_state != "ready":
+            # B resets IK to home in normal teleop; in dagger_candidate mode B anchors to measured arms.
+            if not dagger_candidate and vr_result.state.value == "ready" and prev_state != "ready":
                 ik_service.reset_to_home()
-            if vr_result.state.value == "active":
+            if dagger_candidate and ros2_publisher is not None and vr_result.calibration_event:
+                ros2_publisher.publish_calibration(*vr_result.calibration_event)
+            if vr_result.state.value == "active" and (
+                not dagger_candidate or (vr_result.left is not None and vr_result.right is not None)
+            ):
                 target_L = vr_result.left
                 target_R = vr_result.right
                 left_trigger = vr_result.left_trigger
@@ -85,7 +90,7 @@ async def solver_loop(
         right_gripper_deg = -65.0 * (1.0 - right_trigger)
 
         # Priority 2: Legacy target buffer
-        if control_source == "idle":
+        if control_source == "idle" and not dagger_candidate:
             target_data = buffer.read()
             if target_data is not None:
                 left_data = target_data.get("left", {})
@@ -182,14 +187,14 @@ async def solver_loop(
                 )
             # WS control path: 7 arm joints + separate gripper degree fields.
             # The full 18-DOF joint_commands array is kept only for snapshot/visualization.
-            joint_commands = result.joint_radians_left + result.joint_radians_right
-            await _broadcast_arm(
-                app,
-                result.joint_radians_left[:7],
-                result.joint_radians_right[:7],
-                left_gripper_deg,
-                right_gripper_deg,
-            )
+            if not dagger_candidate:
+                await _broadcast_arm(
+                    app,
+                    result.joint_radians_left[:7],
+                    result.joint_radians_right[:7],
+                    left_gripper_deg,
+                    right_gripper_deg,
+                )
 
         # Maintain 50 Hz cadence
         elapsed = time.monotonic() - t_start

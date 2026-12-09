@@ -15,6 +15,7 @@ cameras:
         fps: 30
         encoding: "jpeg"    # rgb8 (raw pixels, stored as-is) or jpeg (compressed at source)
         jpeg_quality: 90
+        rotation: 270       # degrees clockwise: 0, 90, 180, or 270 (270 = 90 counterclockwise)
       # depth:
       #   enabled: false      # requires pyrealsense2 direct access (not yet implemented)
       #   encoding: "16UC1"
@@ -48,6 +49,7 @@ cameras:
         fps: 30
         encoding: "jpeg"
         jpeg_quality: 90
+        rotation: 270
 
 # Max cameras to discover (limits discovery loop)
 max_cameras: 3

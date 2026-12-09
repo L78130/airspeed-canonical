@@ -281,6 +281,24 @@ class CameraPublisherNode(Node):
 
                 img_pub = self.create_publisher(Image, f"{topic}/{topic_suffix}", _QOS)
                 info_pub = self.create_publisher(CameraInfo, f"{topic}/camera_info", _CAMERA_INFO_QOS)
+                # Per-stream rotation in degrees clockwise (0/90/180/270), for
+                # cameras mounted sideways. shortcut: CameraInfo intrinsics are
+                # NOT adjusted for rotation, upgrade if a consumer needs them.
+                rotation = scfg.get("rotation", 0)
+                rotate_code = None
+                if rotation:
+                    if not _HAS_CV2 or rotation not in (90, 180, 270):
+                        self.get_logger().warn(
+                            f"{cam_key}/{stype}: unsupported rotation {rotation} "
+                            "(need cv2 and one of 90/180/270) — ignored"
+                        )
+                    else:
+                        rotate_code = {
+                            90: cv2.ROTATE_90_CLOCKWISE,
+                            180: cv2.ROTATE_180,
+                            270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+                        }[rotation]
+
                 self._streams.append({
                     "cam_key": cam_key,
                     "topic": topic,
@@ -292,6 +310,7 @@ class CameraPublisherNode(Node):
                     "key": f"{topic}/{topic_suffix}".lstrip("/"),
                     "encoding": "jpeg" if force_jpeg else scfg.get("encoding", "jpeg"),
                     "jpeg_q": scfg.get("jpeg_quality", 90),
+                    "rotate_code": rotate_code,
                 })
                 self.get_logger().info(f"Camera: {topic}/{topic_suffix} ({stype})")
 
@@ -365,6 +384,9 @@ class CameraPublisherNode(Node):
                     frame = s["cam"].read()
                     if frame is None or frame.size == 0:
                         continue
+
+                    if s["rotate_code"] is not None:
+                        frame = cv2.rotate(frame, s["rotate_code"])
 
                     # Stamp at frame return (≈ exposure time) — before color
                     # convert and JPEG encode, whose variable latency must not

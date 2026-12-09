@@ -60,7 +60,8 @@ async def websocket_handler(request: web.Request) -> web.WebSocketResponse:
                     }))
 
                 elif msg_type == "reset_home":
-                    app["reset_home_requested"] = True
+                    if not app["dagger_candidate"]:
+                        app["reset_home_requested"] = True
                     await ws.send_str(json.dumps({
                         "type": "reset_home_response",
                         "success": True,
@@ -135,8 +136,9 @@ async def on_startup(app: web.Application) -> None:
     from server.vr_subscriber import VRSubscriber
     from server.vr_normalizer import VRNormalizer
 
-    vr_subscriber = VRSubscriber(config.vr)
-    vr_normalizer = VRNormalizer(config.vr)
+    dagger_candidate = app["dagger_candidate"]
+    vr_subscriber = VRSubscriber(config.vr, dagger_candidate=dagger_candidate)
+    vr_normalizer = VRNormalizer(config.vr, dagger_candidate=dagger_candidate)
     vr_subscriber.start()  # Graceful fallback if ROS2 not installed
     app["vr_subscriber"] = vr_subscriber
     app["vr_normalizer"] = vr_normalizer
@@ -164,6 +166,7 @@ async def on_startup(app: web.Application) -> None:
         ros2_publisher = ArmCommandPublisher(
             left_joint_names=left_joint_names,
             right_joint_names=right_joint_names,
+            dagger_candidate=dagger_candidate,
         )
         ros2_publisher.start()
     app["ros2_publisher"] = ros2_publisher
@@ -179,6 +182,13 @@ async def on_startup(app: web.Application) -> None:
 
     # Supply FK home poses to normalizer for calibration targets
     vr_normalizer.set_home_ee(ik_service.home_fk)
+    if dagger_candidate:
+        def _anchor_to_measured_arms(data_store):
+            joints = data_store.get_latest_arm_joints(max_age_s=0.5)
+            if "left" not in joints or "right" not in joints:
+                return None
+            return ik_service.anchor_to_joints(joints["left"], joints["right"])
+        vr_normalizer.set_anchor_ee_provider(_anchor_to_measured_arms)
 
     # Start solver loop as background task
     import asyncio
@@ -228,9 +238,10 @@ async def on_shutdown(app: web.Application) -> None:
         await ws.close(code=WSCloseCode.GOING_AWAY, message=b"Server shutdown")
 
 
-def create_ws_app(config: AppConfig) -> web.Application:
+def create_ws_app(config: AppConfig, *, dagger_candidate: bool = False) -> web.Application:
     app = web.Application()
     app["config"] = config
+    app["dagger_candidate"] = dagger_candidate
 
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
